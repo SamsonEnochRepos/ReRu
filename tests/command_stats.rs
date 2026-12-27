@@ -118,6 +118,10 @@ fn rejected_and_failed_calls_are_counted_separately() {
     error_starts_with(client.call(&[b"GET"]), b"ERR wrong number");
     error_starts_with(client.call(&[b"CONFIG", b"GET"]), b"ERR wrong number");
     error_starts_with(client.call(&[b"CONFIG"]), b"ERR wrong number");
+    // ReRu words some arity errors differently; they are still refusals.
+    error_starts_with(client.call(&[b"XREAD"]), b"ERR");
+    error_starts_with(client.call(&[b"XTRIM", b"k"]), b"ERR");
+    error_starts_with(client.call(&[b"PUBSUB", b"NUMPAT", b"x"]), b"ERR");
     // These satisfy the declared arity and fail while running.
     error_starts_with(client.call(&[b"LPUSH", b"k", b"x"]), b"WRONGTYPE");
     error_starts_with(
@@ -136,6 +140,9 @@ fn rejected_and_failed_calls_are_counted_separately() {
             ("get", (0, 1, 0)),
             ("lpush", (1, 0, 1)),
             ("mset", (1, 0, 1)),
+            ("pubsub|numpat", (0, 1, 0)),
+            ("xread", (0, 1, 0)),
+            ("xtrim", (0, 1, 0)),
         ])
     );
 }
@@ -329,6 +336,14 @@ fn counters_match_redis_reference() {
         &[b"OBJECT"],
         &[b"PUBSUB"],
         &[b"PUBSUB", b"NUMPAT"],
+        &[b"PUBSUB", b"NUMPAT", b"extra"],
+        &[b"PUBSUB", b"CHANNELS", b"a", b"b"],
+        &[b"SLOWLOG", b"GET", b"1", b"2"],
+        &[b"SLOWLOG", b"LEN", b"extra"],
+        &[b"XREAD"],
+        &[b"XTRIM", key],
+        &[b"ACL"],
+        &[b"ACL", b"WHOAMI", b"extra"],
         &[b"MULTI"],
         &[b"MULTI"],
         &[b"WATCH", key],
@@ -341,6 +356,8 @@ fn counters_match_redis_reference() {
         &[b"SET", key, b"never"],
         &[b"EXEC"],
         &[b"DISCARD"],
+        &[b"MULTI"],
+        &[b"EXEC", b"extra"],
         &[b"BLPOP", b"reru-diff:commandstats:none", b"0.01"],
         &[b"SUBSCRIBE", b"reru-diff:commandstats"],
         &[b"GET", key],
@@ -354,4 +371,22 @@ fn counters_match_redis_reference() {
         redis.call(command);
     }
     assert_eq!(counts(&mut ours), counts(&mut redis));
+}
+
+#[test]
+fn exec_time_includes_the_commands_it_runs() {
+    let server = Server::start();
+    let mut client = Client::new(&server);
+    assert_eq!(client.call(&[b"MULTI"]), ok());
+    for index in 0..200u32 {
+        let member = index.to_string();
+        assert_eq!(client.call(&[b"SADD", b"s", member.as_bytes()]), queued());
+    }
+    client.call(&[b"EXEC"]);
+    let rows: BTreeMap<_, _> = rows(&info(&mut client, &[b"commandstats"]))
+        .into_iter()
+        .collect();
+    let usec = |name: &str| rows[name]["usec"].parse::<u64>().unwrap();
+    assert!(usec("sadd") > 0);
+    assert!(usec("exec") >= usec("sadd"));
 }

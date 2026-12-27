@@ -92,11 +92,12 @@ impl CommandStats {
     }
 }
 
-/// Redis refuses these before running the command. An argument-count error
-/// raised for a command that meets its declared arity is a failed call instead.
+/// Redis refuses these before running the command. Arity is checked against the
+/// metadata because the error text varies: XREAD reports a syntax error for too
+/// few arguments, and MSET an argument-count error for a call that does run.
 fn was_refused(command: &[Vec<u8>], response: &[u8]) -> bool {
-    if response.starts_with(b"-ERR wrong number of arguments") {
-        return command_table::violates_declared_arity(command);
+    if command_table::violates_declared_arity(command) {
+        return true;
     }
     [
         b"-OOM ".as_slice(),

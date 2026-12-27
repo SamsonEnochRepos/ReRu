@@ -2015,6 +2015,7 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
             if client.killed() {
                 break;
             }
+            started = Instant::now();
             transaction = None;
             client.set_queued(None);
             transaction_error = false;
@@ -2078,6 +2079,7 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
                     reply
                 };
                 let _gate = store.command_gate.lock().unwrap();
+                started = Instant::now();
                 store
                     .command_stats
                     .record(&command, &reply, started.elapsed());
@@ -2172,6 +2174,7 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
                 if client.killed() {
                     break;
                 }
+                started = Instant::now();
                 watches.watch(&command[1..]);
                 b"+OK\r\n".to_vec()
             }

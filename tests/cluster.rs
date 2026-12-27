@@ -828,3 +828,29 @@ fn persisted_keys_outside_the_local_slots_are_rejected() {
         .contains("persisted dataset contains a key outside local cluster slots"));
     fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn commandstats_counts_redirects_as_rejected_calls() {
+    let (a, _b) = configured_pair(&[], &[]);
+    let mut client = Client::new(&a);
+    for (command, prefix) in [
+        (&[b"GET".as_slice(), b"foo"][..], b"MOVED ".as_slice()),
+        (&[b"MGET", b"foo", b"bar"], b"CROSSSLOT "),
+    ] {
+        let reply = client.call(command);
+        assert!(
+            matches!(&reply, Reply::Error(message) if message.starts_with(prefix)),
+            "{reply:?}"
+        );
+    }
+    let Reply::Bulk(Some(report)) = client.call(&[b"INFO", b"commandstats"]) else {
+        panic!("expected an INFO report")
+    };
+    let report = String::from_utf8(report).unwrap();
+    for name in ["get", "mget"] {
+        let row = format!(
+            "cmdstat_{name}:calls=0,usec=0,usec_per_call=0.00,rejected_calls=1,failed_calls=0\r\n"
+        );
+        assert!(report.contains(&row), "{report}");
+    }
+}

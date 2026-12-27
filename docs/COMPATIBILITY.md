@@ -273,9 +273,9 @@ refused before they run, such as a wrong argument count, `NOAUTH`, `READONLY`,
 an error. Queued commands count when `EXEC` runs them. Unknown commands and
 subcommands have no row. Rows are sorted by name, while Redis does not define an
 order. `usec` normally excludes waiting for the command gate and persistence, but
-includes both for a non-blocking `XREAD` or `XREADGROUP`. Commands that can block
-(`BLPOP`, `XREAD BLOCK`, and similar) report `usec=0`, because ReRu does not
-separate their execution time from their wait.
+includes both for a non-blocking `XREAD` or `XREADGROUP`. Outside
+`MULTI`, commands that can block (`BLPOP`, `XREAD BLOCK`, and similar) add no
+`usec`, because ReRu does not separate their execution time from their wait.
 `INFO keyspace` reports database 0 in Redis 8.10.2's
 `db0:keys=...,expires=...,avg_ttl=...,subexpiry=...` format and omits the row
 when empty. It excludes expired keys and hashes whose fields have all expired,
