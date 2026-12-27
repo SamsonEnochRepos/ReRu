@@ -325,7 +325,10 @@ after a server restart or when switching servers.
 
 Sorted sets keep a member lookup map and a score-ordered index. Score changes
 update both indexes. Rank lookup is still linear in the number of members;
-range scans advance through the ordered index. `ZRANGE` supports rank indexes,
+range scans advance through the ordered index. `ZRANK` and `ZREVRANK` accept
+`WITHSCORE` and return the integer rank and bulk-string score in a two-element
+array. A missing key or member returns a null array with `WITHSCORE` and a null
+bulk string without it. `ZRANGE` supports rank indexes,
 `BYSCORE`, `BYLEX`, `REV`, `WITHSCORES`, and `LIMIT` on applicable ranges.
 `ZRANGESTORE` reuses that selection, replaces the destination with the result,
 clears its TTL, and deletes it when nothing matches. `LIMIT` without `BYSCORE` or

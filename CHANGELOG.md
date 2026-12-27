@@ -71,6 +71,7 @@ Because ReRu is pre-1.0, minor versions may include breaking changes.
 
 ### Fixed
 
+- `ZRANK` and `ZREVRANK` accept `WITHSCORE` and return the rank and score in one reply.
 - Keyspace `SCAN` no longer sorts the whole keyspace per page or skips stable
   keys when another client deletes or inserts unrelated keys. Treat cursors as
   opaque and continue through empty pages until the response cursor is `0`.
