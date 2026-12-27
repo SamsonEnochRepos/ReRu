@@ -20,6 +20,11 @@ Because ReRu is pre-1.0, minor versions may include breaking changes.
 
 ### Added
 
+- Added the `commandstats` section to `INFO`, with calls, execution time,
+  rejected calls and failed calls per command and subcommand. It is included in
+  `INFO all` and `INFO everything` but not in the default report, and
+  `CONFIG RESETSTAT` clears it.
+
 - Added a Criterion benchmark suite for seven core commands over RESP, with a
   CI smoke run and instructions for comparing branches.
 - Added sparse arrays and the `AR*` command family, including independent
