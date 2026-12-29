@@ -23,6 +23,9 @@ Because ReRu is pre-1.0, minor versions may include breaking changes.
 
 ### Added
 
+- Added `REPLICAOF NO ONE` and `REPLICAOF host port` to promote, demote and
+  retarget a running server. Demotion releases blocked writers with `READONLY`
+  and closes downstream replica links.
 - Added nonblocking `LMOVEM` for atomic batch moves between lists, with
   `COUNT`, `EXACTLY`, `OBO` and `BULK`. `BLMOVEM` is not implemented.
 - Added `XGROUP HELP` and `XINFO HELP`, listing the stream syntax ReRu supports.
