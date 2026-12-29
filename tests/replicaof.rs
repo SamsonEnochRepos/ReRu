@@ -356,12 +356,12 @@ fn append_only_and_cluster_servers_refuse_to_follow() {
     }
     std::fs::remove_file(&path).unwrap();
 
-    // A cluster node must listen on the address the topology gives it.
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    // A cluster node must listen on the address the topology gives it, so it
+    // cannot use port 0. Take one below the range handed out for that, and
+    // check it by connecting, as tests/cluster.rs does.
+    let port = (30_000..31_000)
+        .find(|port| TcpStream::connect(("127.0.0.1", *port)).is_err())
+        .expect("no free port for a cluster node");
     let own = format!("{}@127.0.0.1:{port}@0-8191", "a".repeat(40));
     let peer = format!("{}@127.0.0.1:1@8192-16383", "b".repeat(40));
     let server = Server::start_with(&[
@@ -425,16 +425,27 @@ fn demotion_releases_blocked_writers_but_not_blocked_readers() {
 
     // The reader is still waiting and sees what the new primary writes.
     wait_until(|| replica_rows(&mut writer).len() == 1);
-    writer.call(&[b"XADD", b"stream", b"1-1", b"f", b"v"]);
-    assert!(matches!(reader.read(), Reply::Array(Some(_))));
+    assert_eq!(
+        writer.call(&[b"XADD", b"stream", b"1-1", b"f", b"v"]),
+        bulk("1-1")
+    );
+    let entry = client::array(vec![bulk("1-1"), client::array(vec![bulk("f"), bulk("v")])]);
+    let found = client::array(vec![bulk("stream"), client::array(vec![entry])]);
+    assert_eq!(reader.read(), client::array(vec![found]));
 
     // Nothing is left queued ahead of new writers.
     promote(&mut client);
     let mut fresh = Client::new(&server);
     fresh.send(&[b"BLPOP", b"list", b"0"]);
     wait_until(|| info(&mut client, b"clients", "blocked_clients") == 1);
-    client.call(&[b"RPUSH", b"list", b"item"]);
-    assert!(matches!(fresh.read(), Reply::Array(Some(_))));
+    assert_eq!(
+        client.call(&[b"RPUSH", b"list", b"item"]),
+        client::integer(1)
+    );
+    assert_eq!(
+        fresh.read(),
+        client::array(vec![bulk("list"), bulk("item")])
+    );
 }
 
 #[test]
@@ -541,7 +552,7 @@ fn promotion_starts_active_expiry_and_demotion_stops_it() {
     let primary = Server::start();
     let mut writer = Client::new(&primary);
     assert_eq!(
-        writer.call(&[b"SET", b"synced", b"v", b"PX", b"1500"]),
+        writer.call(&[b"SET", b"synced", b"v", b"PX", b"3000"]),
         ok()
     );
     let port = primary.port.to_string();
@@ -555,8 +566,17 @@ fn promotion_starts_active_expiry_and_demotion_stops_it() {
     wait_until(|| info(&mut client, b"stats", "reru_active_expired_keys") == 1);
     assert_eq!(info(&mut client, b"memory", "reru_retained_keys"), 0);
 
-    assert_eq!(client.call(&[b"SET", b"local", b"v", b"PX", b"200"]), ok());
-    assert_eq!(follow(&mut client, "1"), ok());
+    // One EXEC, so the worker cannot run between the write and the demotion.
+    assert_eq!(client.call(&[b"MULTI"]), ok());
+    assert_eq!(
+        client.call(&[b"SET", b"local", b"v", b"PX", b"200"]),
+        client::queued()
+    );
+    assert_eq!(
+        client.call(&[b"REPLICAOF", b"127.0.0.1", b"1"]),
+        client::queued()
+    );
+    assert_eq!(client.call(&[b"EXEC"]), client::array(vec![ok(), ok()]));
     assert_eq!(info(&mut client, b"memory", "reru_expiry_index_keys"), 0);
     // Past the deadline and several worker cycles, the replica still holds it.
     std::thread::sleep(Duration::from_millis(600));

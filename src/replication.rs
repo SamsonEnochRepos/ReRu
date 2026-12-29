@@ -233,6 +233,10 @@ fn sync(upstream: &Upstream, generation: u64, store: &Store) -> io::Result<()> {
         }
         link.deadline = None;
     }
+    // Do not ask a retired primary to encode a snapshot nobody will apply.
+    if !store.role.is_current(generation) {
+        return Ok(());
+    }
     link.stream.write_all(b"*1\r\n$8\r\nREPLSYNC\r\n")?;
     let mut synced = false;
     loop {
