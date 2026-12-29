@@ -10,6 +10,9 @@ Because ReRu is pre-1.0, minor versions may include breaking changes.
 
 ### Changed
 
+- Nonblocking stream reads no longer probe the client socket; blocking XREAD
+  checks for disconnects outside the command gate and dataset lock.
+
 - Blocked list and sorted-set commands serve eligible clients in per-key FIFO
   order. Blocking stream reads use the same ordering, with independent wait
   queues for each consumer group. `INFO clients` reports `blocked_clients`.

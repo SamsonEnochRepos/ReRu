@@ -1836,6 +1836,10 @@ fn execute_command(
         match parse_xread(command) {
             Err(error) => error,
             Ok(options) => {
+                let blocking = allow_blocking && options.block.is_some();
+                if blocking && connection_closed(probe) {
+                    return b"*-1\r\n".to_vec();
+                }
                 let mut gate = allow_blocking.then(|| store.command_gate.lock().unwrap());
                 let mut entries = store.entries.lock().unwrap();
                 match xread_ids(&mut entries, options.keys, options.ids) {
@@ -1847,11 +1851,7 @@ fn execute_command(
                             }
                             _ => None,
                         };
-                        let blocking = allow_blocking && options.block.is_some();
                         let mut waiter = Waiter::new(store, probe.filter(|_| blocking));
-                        if connection_closed(probe) {
-                            return b"*-1\r\n".to_vec();
-                        }
                         loop {
                             if client_killed(probe) {
                                 break b"*-1\r\n".to_vec();
