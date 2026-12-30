@@ -358,8 +358,11 @@ fn append_only_and_cluster_servers_refuse_to_follow() {
 
     // A cluster node must listen on the address the topology gives it, so it
     // cannot use port 0. Take one below the range handed out for that, and
-    // check it by connecting, as tests/cluster.rs does.
-    let port = (30_000..31_000)
+    // check it by connecting, as tests/cluster.rs does. Stagger the start by
+    // process ID so parallel copies of this test usually try different ports.
+    let start = (std::process::id() % 100) as u16 * 10;
+    let port = (0..1_000)
+        .map(|offset| 30_000 + (start + offset) % 1_000)
         .find(|port| TcpStream::connect(("127.0.0.1", *port)).is_err())
         .expect("no free port for a cluster node");
     let own = format!("{}@127.0.0.1:{port}@0-8191", "a".repeat(40));
