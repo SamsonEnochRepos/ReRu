@@ -130,6 +130,12 @@ pub fn valid_arity(command: &[Vec<u8>]) -> Option<bool> {
     })
 }
 
+fn timeout_config_error(reason: &str) -> Vec<u8> {
+    protocol::error(&format!(
+        "CONFIG SET failed (possibly related to argument 'timeout') - {reason}"
+    ))
+}
+
 pub fn info(command: &[Vec<u8>], store: &Store) -> Vec<u8> {
     // Redis 7 accepts INFO <section> [<section> ...]; `all`, `everything`, and
     // `default` keep their meaning as aliases for the full report.
@@ -343,8 +349,12 @@ pub fn execute_config(command: &[Vec<u8>], store: &Store) -> Vec<u8> {
     let mut slowlog_threshold_us = store.slowlog.threshold_us();
     let mut slowlog_max_len = store.slowlog.max_len();
     for pair in command[2..].as_chunks::<2>().0 {
+        let is_timeout = pair[0].eq_ignore_ascii_case(b"timeout");
         let value = match std::str::from_utf8(&pair[1]) {
             Ok(value) => value,
+            Err(_) if is_timeout => {
+                return timeout_config_error("argument couldn't be parsed into an integer");
+            }
             Err(_) => return protocol::error("Invalid CONFIG value"),
         };
         if pair[0].eq_ignore_ascii_case(b"maxmemory") {
@@ -362,11 +372,17 @@ pub fn execute_config(command: &[Vec<u8>], store: &Store) -> Vec<u8> {
                 Some(value) => value,
                 None => return protocol::error("Invalid maxclients value"),
             };
-        } else if pair[0].eq_ignore_ascii_case(b"timeout") {
-            timeout = match value.parse::<u64>() {
+        } else if is_timeout {
+            let value = match value.parse::<i64>() {
                 Ok(value) => value,
-                Err(_) => return protocol::error("Invalid timeout value"),
+                Err(_) => {
+                    return timeout_config_error("argument couldn't be parsed into an integer");
+                }
             };
+            if !(0..=i32::MAX as i64).contains(&value) {
+                return timeout_config_error("argument must be between 0 and 2147483647 inclusive");
+            }
+            timeout = value as u64;
         } else if pair[0].eq_ignore_ascii_case(b"latency-monitor-threshold") {
             latency_threshold_ms = match value.parse::<u64>() {
                 Ok(value) => value,

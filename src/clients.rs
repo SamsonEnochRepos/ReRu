@@ -61,6 +61,12 @@ struct Activity {
     command_active: bool,
 }
 
+impl LiveClient {
+    fn record_input(&self) {
+        self.activity.lock().unwrap().last_activity = Instant::now();
+    }
+}
+
 pub struct ClientSnapshot {
     pub id: u64,
     pub peer: String,
@@ -312,10 +318,17 @@ impl Read for SocketReader<'_> {
                     if pending.is_empty() {
                         *pending = VecDeque::new();
                     }
+                    if count > 0 {
+                        self.0.record_input();
+                    }
                     return Ok(count);
                 }
             }
             match (&self.0.socket).read(buf) {
+                Ok(count) if count > 0 => {
+                    self.0.record_input();
+                    return Ok(count);
+                }
                 // Retry inside Read so a timeout in the middle of a RESP
                 // frame preserves parser progress and the bytes already read.
                 Err(error)
