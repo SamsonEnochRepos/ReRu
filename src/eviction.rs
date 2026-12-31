@@ -272,6 +272,10 @@ pub fn execute_config(command: &[Vec<u8>], store: &Store) -> Vec<u8> {
                 store.clients.maximum().to_string(),
             ),
             (
+                b"timeout".as_slice(),
+                store.client_registry.timeout().to_string(),
+            ),
+            (
                 b"maxmemory-policy".as_slice(),
                 settings.policy.name().to_string(),
             ),
@@ -322,6 +326,7 @@ pub fn execute_config(command: &[Vec<u8>], store: &Store) -> Vec<u8> {
     }
     let mut updated = settings;
     let mut maxclients = store.clients.maximum();
+    let mut timeout = store.client_registry.timeout();
     let mut latency_threshold_ms = store.latency.threshold_ms();
     let mut slowlog_threshold_us = store.slowlog.threshold_us();
     let mut slowlog_max_len = store.slowlog.max_len();
@@ -345,6 +350,11 @@ pub fn execute_config(command: &[Vec<u8>], store: &Store) -> Vec<u8> {
                 Some(value) => value,
                 None => return protocol::error("Invalid maxclients value"),
             };
+        } else if pair[0].eq_ignore_ascii_case(b"timeout") {
+            timeout = match value.parse::<u64>() {
+                Ok(value) => value,
+                Err(_) => return protocol::error("Invalid timeout value"),
+            };
         } else if pair[0].eq_ignore_ascii_case(b"latency-monitor-threshold") {
             latency_threshold_ms = match value.parse::<u64>() {
                 Ok(value) => value,
@@ -366,6 +376,7 @@ pub fn execute_config(command: &[Vec<u8>], store: &Store) -> Vec<u8> {
     }
     store.eviction.update(updated, store);
     store.clients.set_maximum(maxclients);
+    store.client_registry.set_timeout(timeout);
     store.latency.set_threshold_ms(latency_threshold_ms);
     store.slowlog.set_threshold_us(slowlog_threshold_us);
     store.slowlog.set_max_len(slowlog_max_len);
