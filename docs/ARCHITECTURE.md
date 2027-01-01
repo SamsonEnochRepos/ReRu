@@ -92,7 +92,7 @@ authentication settings, and the pub/sub hub.
 | `sorted_sets.rs` | Sorted sets, ranges, and blocking pops |
 | `sorted_sets/algebra.rs` | `ZUNION`, `ZINTER`, `ZDIFF` and store variants |
 | `sort.rs` | `SORT` and `SORT_RO`, which sort a copy without the command gate |
-| `vector_sets.rs` | Q8/FP32 vector storage and exact `VSIM ... TRUTH` search |
+| `vector_sets.rs` | Q8/FP32 vector storage, member attributes and exact `VSIM ... TRUTH` search |
 | `arrays.rs` | Sparse indexed byte strings, cursor/ring insertion, ranges, predicates and aggregates |
 | `bitmaps.rs` | Bit operations and `BITFIELD` |
 | `streams.rs` | Stream storage, IDs, ranges, trimming, entry replies |

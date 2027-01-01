@@ -27,6 +27,10 @@ Because ReRu is pre-1.0, minor versions may include breaking changes.
 
 - Added the `INFO server` section with the ReRu version, bound TCP port,
   process and platform details, server mode, and monotonic uptime.
+- Added the runtime `timeout` setting to `CONFIG GET`/`CONFIG SET` (default
+  `0`, disabled), closing idle clients and freeing their client-limit slots.
+  Active commands, blocked clients, Pub/Sub subscribers, and replica links are
+  exempt, and runtime changes apply to existing connections.
 
 - Added nonblocking `LMOVEM` for atomic batch moves between lists, with
   `COUNT`, `EXACTLY`, `OBO` and `BULK`. `BLMOVEM` is not implemented.
@@ -101,6 +105,10 @@ Because ReRu is pre-1.0, minor versions may include breaking changes.
 
 - Added `CONFIG GET` support for reporting the actual bound address (`bind`)
   and port (`port`), including OS-assigned ephemeral ports.
+- Added `VSETATTR` and `VGETATTR` to store and read one attribute per vector-set
+  member. The text is kept as sent, without a JSON check, as in Redis. Attributes
+  are part of ReRu snapshots, AOF files, replication and Cluster migration.
+  Older builds cannot read a snapshot that contains one.
 
 ### Fixed
 

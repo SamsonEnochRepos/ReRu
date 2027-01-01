@@ -15,7 +15,7 @@ tests; it does not certify complete compatibility with Redis.
 | Hashes | `HSET`, `HMSET`, `HSETNX`, `HGET`, `HGETDEL`, `HMGET`, `HGETALL`, `HDEL`, `HEXISTS`, `HLEN`, `HKEYS`, `HVALS`, `HINCRBY`, `HINCRBYFLOAT`, `HSTRLEN`, `HRANDFIELD`, `HSCAN`, `HEXPIRE`, `HPEXPIRE`, `HEXPIREAT`, `HPEXPIREAT`, `HTTL`, `HPTTL`, `HEXPIRETIME`, `HPEXPIRETIME`, `HPERSIST`, `HGETEX`, `HSETEX` | Binary fields/values, multiple field updates, missing-field nil replies, increments, cursor iteration, per-field expiry and conditional TTL changes; HSETEX/HGETEX/HEXPIRE accept options before or after FIELDS, field deadlines use Redis's 46-bit millisecond cap, HTTL rounds up, and HEXPIRETIME rounds the absolute second up |
 | Sets | `SADD`, `SREM`, `SISMEMBER`, `SMISMEMBER`, `SMEMBERS`, `SCARD`, `SMOVE`, `SPOP`, `SRANDMEMBER`, `SUNION`, `SUNIONCARD`, `SINTER`, `SINTERCARD`, `SDIFF`, `SDIFFCARD`, `SUNIONSTORE`, `SINTERSTORE`, `SDIFFSTORE`, `SSCAN` | Binary members, deduplication, membership, cardinality, random selection, atomic moves, set algebra and cursor iteration; exact SINTERCARD/SUNIONCARD/SDIFFCARD with LIMIT |
 | Sorted sets | `ZADD`, `ZINCRBY`, `ZCARD`, `ZSCORE`, `ZRANK`, `ZREVRANK`, `ZRANGE`, `ZREVRANGE`, `ZRANGESTORE`, `ZRANGEBYSCORE`, `ZREVRANGEBYSCORE`, `ZRANGEBYLEX`, `ZREVRANGEBYLEX`, `ZCOUNT`, `ZLEXCOUNT`, `ZREM`, `ZREMRANGEBYSCORE`, `ZREMRANGEBYRANK`, `ZREMRANGEBYLEX`, `ZMSCORE`, `ZSCAN`, `ZPOPMIN`, `ZPOPMAX`, `ZMPOP`, `BZMPOP`, `BZPOPMIN`, `BZPOPMAX`, `ZUNION`, `ZUNIONSTORE`, `ZINTER`, `ZINTERSTORE`, `ZDIFF`, `ZDIFFSTORE`, `ZINTERCARD` | Score-ordered members, rank, score and lex ranges, ZADD NX/XX/GT/LT/CH/INCR, cursor iteration, range removal, ordered and multi-key blocking pops, weighted algebra and destination storing |
-| Vector sets | `VADD`, `VCARD`, `VDIM`, `VEMB`, `VREM`, `VSIM` | Bounded VALUES/FP32 inserts, Q8 or NOQUANT storage, binary members, exact `VSIM ... TRUTH` with COUNT and WITHSCORES |
+| Vector sets | `VADD`, `VCARD`, `VDIM`, `VEMB`, `VGETATTR`, `VREM`, `VSETATTR`, `VSIM` | Bounded VALUES/FP32 inserts, Q8 or NOQUANT storage, binary members, one attribute per member, exact `VSIM ... TRUTH` with COUNT and WITHSCORES |
 | Bitmaps | `SETBIT`, `GETBIT`, `BITCOUNT`, `BITOP`, `BITPOS`, `BITFIELD`, `BITFIELD_RO` | Bitmaps stored as strings, byte/bit count ranges, AND/OR/XOR/NOT; bitfield GET/SET/INCRBY, signed/unsigned widths, `#` offsets and WRAP/SAT/FAIL overflow modes |
 | HyperLogLog | `PFADD`, `PFCOUNT`, `PFMERGE` | Approximate distinct counts, multi-key unions, binary members, Redis dense/sparse interchange, cached cardinality |
 | Geospatial | `GEOADD`, `GEOPOS`, `GEOHASH`, `GEODIST`, `GEOSEARCH`, `GEOSEARCHSTORE`, `GEORADIUS`, `GEORADIUSBYMEMBER`, `GEORADIUS_RO`, `GEORADIUSBYMEMBER_RO` | Geo points use sorted-set scores; NX/XX/CH, positions and distances, radius/box search, sort/count, decorated results, and destination storing |
@@ -54,8 +54,8 @@ entries, and `COMMAND COUNT` counts those entries. Redis documents
 [`XINFO HELP`](https://redis.io/docs/latest/commands/xinfo-help/) return RESP2
 arrays of simple strings with ReRu's supported stream syntax.
 
-ReRu lists **275 commands and subcommands**. Of these, **269 match (58.6%)** the
-459 entries in the pinned Redis 8.10.2 command JSON inventory. The other six
+ReRu lists **279 commands and subcommands**. Of these, **271 match (59.0%)** the
+459 entries in the pinned Redis 8.10.2 command JSON inventory. The other eight
 are vector commands absent from that inventory. This measures command names.
 Run
 `powershell -File scripts/command_coverage.ps1 -RedisSource PATH_TO_REDIS_8_10_2`
@@ -300,8 +300,10 @@ bounded writes under noeviction and volatile policies copy it for rollback.
 These paths need further performance work. `INFO memory` reports the logical
 estimate as `used_memory` and `reru_estimated_dataset_bytes`; `INFO stats`
 reports `evicted_keys`. Additional supported fields are described below.
-`CONFIG GET/SET` supports the two memory settings and `maxclients`; runtime changes are not
-saved to a config file.
+`CONFIG GET/SET` supports the two memory settings, `maxclients`, and
+`timeout`; runtime changes are not saved to a config file. `timeout` is an
+unsigned number of seconds, defaults to `0` (disabled), and applies to
+connections that are already open.
 
 ### Background expiry and connection limits
 
@@ -387,6 +389,11 @@ until capacity becomes available. `INFO clients` reports `connected_clients`
 and `maxclients`; `INFO stats` adds `total_connections_received` and
 `rejected_connections`. Thread creation failures are logged. These limits do not
 bound transaction queues, Pub/Sub buffers, aggregate request memory or RSS.
+When `timeout` is nonzero, a periodic idle-client check closes connections that
+have sent no command for the configured interval and releases their client
+slots. Active commands, blocked clients, Pub/Sub subscribers, and replica links
+are exempt. This follows Redis's
+[`timeout` client setting](https://redis.io/docs/latest/develop/reference/clients/).
 
 List counts are validated the way Redis validates them: an unusable count for
 `LPOP` or `RPOP`, and an unusable `RANK`, `COUNT` or `MAXLEN` for `LPOS`, return
@@ -478,6 +485,15 @@ cannot be mixed in one set. `VEMB` returns reconstructed values or `RAW`
 representation; `VSIM ... TRUTH` scans every member and supports `COUNT` and
 `WITHSCORES`. Empty sets disappear when their last member is removed.
 
+`VSETATTR` stores one attribute per member, and `VGETATTR` returns it, or nil if
+the member has none. As in Redis 8.10.2, the text is kept exactly as sent, with
+no check that it is valid JSON. An empty string removes it, `VADD` on an existing
+member keeps it, and `VREM` drops it. `VSETATTR` fails a `WATCH` on its key even
+when nothing changes. Unlike in Redis, a `WRONGTYPE` error leaves the `WATCH`
+alone, and under `noeviction` an attribute that does not fit into `maxmemory` is
+refused with `OOM`. Searches cannot use attributes yet: `SETATTR`, `WITHATTRIBS`
+and `FILTER` are among the missing options below.
+
 The exact-search milestone does not implement HNSW approximate search,
 `REDUCE`, `BIN`, `CAS`, `EF`, `M`, `SETATTR`, `WITHATTRIBS`, `FILTER`, `FILTER-EF`,
 `EPSILON`, or `NOTHREAD`; those options return explicit errors. Numerical
@@ -485,13 +501,17 @@ rounding and Q8 scores can differ slightly from Redis 8.10.2. A vector value
 participates in key expiry, `DEL`/`COPY`, WATCH/MULTI, maxmemory accounting,
 ReRu snapshots/AOF and ReRu replication. Snapshot tag 10 stores dimensions,
 Q8/F32 mode, binary member names and little-endian FP32 input components;
-the decoder rejects malformed, duplicate and non-finite entries. Redis RDB
-`SAVE`, `BGSAVE` and `DUMP` reject vector sets explicitly. Redis RDB vector-set
-import and `RESTORE` remain unsupported.
+the decoder rejects malformed, duplicate and non-finite entries. A set with at
+least one attribute uses tag 12, which adds the length-prefixed attribute after
+each vector. New builds read both tags; older builds cannot read tag 12.
+Redis RDB `SAVE`, `BGSAVE` and `DUMP` reject vector sets explicitly. Redis RDB
+vector-set import and `RESTORE` remain unsupported.
 
 Behavior references: [vector sets](https://redis.io/docs/latest/develop/data-types/vector-sets/),
 [VADD](https://redis.io/docs/latest/commands/vadd/),
-[VEMB](https://redis.io/docs/latest/commands/vemb/), and
+[VEMB](https://redis.io/docs/latest/commands/vemb/),
+[VSETATTR](https://redis.io/docs/latest/commands/vsetattr/),
+[VGETATTR](https://redis.io/docs/latest/commands/vgetattr/), and
 [VSIM](https://redis.io/docs/latest/commands/vsim/).
 
 ## HyperLogLog
@@ -867,7 +887,9 @@ Cache lifecycle tests check idle reclamation across multiple batches, reschedule
 and cancelled TTLs, OOM rollback, WATCH invalidation, restart index rebuilding,
 AOF/snapshot deletion and replica propagation. Client-limit tests check rejection,
 QUIT/disconnect/malformed-request cleanup, atomic configuration validation, and
-lowering/raising limits without dropping existing clients.
+lowering/raising limits without dropping existing clients, timeout configuration
+and validation, idle slot reclamation, active clients, and blocked/subscriber/
+replica exemptions.
 AOF rewrite tests cover log compaction, all supported types, binary values,
 expiry and stream ID preservation, writes/transactions/flush during rewriting,
 restart, exact appended-tail copying, failed replacement, command validation,
