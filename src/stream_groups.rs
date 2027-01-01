@@ -55,7 +55,7 @@ fn number(raw: &[u8]) -> Result<u64> {
         .ok_or_else(|| protocol::error("value is not an integer or out of range"))
 }
 /// Option names are C strings: a NUL terminates the comparison.
-fn cstr_eq(token: &[u8], name: &[u8]) -> bool {
+pub(crate) fn cstr_eq(token: &[u8], name: &[u8]) -> bool {
     token
         .split(|byte| *byte == 0)
         .next()

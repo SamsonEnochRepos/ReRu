@@ -145,14 +145,17 @@ pub fn info(command: &[Vec<u8>], store: &Store) -> Vec<u8> {
             .iter()
             .any(|section| section.eq_ignore_ascii_case(name))
     };
-    // Redis leaves commandstats out of the default report.
-    let wants_command_stats = sections.iter().any(|section| {
-        [b"commandstats".as_slice(), b"all", b"everything"]
-            .iter()
-            .any(|name| section.eq_ignore_ascii_case(name))
-    });
+    // Redis leaves commandstats and latencystats out of the default report.
+    let opted_in = |name: &[u8]| {
+        sections.iter().any(|section| {
+            [name, b"all", b"everything"]
+                .iter()
+                .any(|name| section.eq_ignore_ascii_case(name))
+        })
+    };
     let mut report = String::new();
-    // Redis emits clients, memory, persistence, stats, commandstats, then keyspace.
+    // Redis emits clients, memory, persistence, stats, commandstats,
+    // latencystats, then keyspace.
     if wanted(b"clients") {
         report.push_str(&store.clients.info(store.client_registry.blocked_count()));
     }
@@ -187,8 +190,12 @@ pub fn info(command: &[Vec<u8>], store: &Store) -> Vec<u8> {
         ));
         report.push_str(&store.clients.stats());
     }
-    if wants_command_stats {
+    if opted_in(b"commandstats") {
         report.push_str(&store.command_stats.info());
+    }
+    if opted_in(b"latencystats") {
+        end_section(&mut report);
+        report.push_str(&store.command_stats.latency_info());
     }
     if wanted(b"keyspace") {
         let now = Instant::now();
@@ -196,9 +203,7 @@ pub fn info(command: &[Vec<u8>], store: &Store) -> Vec<u8> {
             let entries = store.entries.lock().unwrap();
             keyspace_summary(&entries, now)
         };
-        if !report.is_empty() && !report.ends_with("\r\n\r\n") {
-            report.push_str("\r\n");
-        }
+        end_section(&mut report);
         report.push_str("# Keyspace\r\n");
         if summary.keys > 0 {
             report.push_str(&format!(
@@ -208,6 +213,13 @@ pub fn info(command: &[Vec<u8>], store: &Store) -> Vec<u8> {
         }
     }
     protocol::bulk(report.as_bytes())
+}
+
+/// Leave a blank line before the next section.
+fn end_section(report: &mut String) {
+    if !report.is_empty() && !report.ends_with("\r\n\r\n") {
+        report.push_str("\r\n");
+    }
 }
 
 struct KeyspaceSummary {
@@ -446,13 +458,20 @@ impl Eviction {
         self.accesses.lock().unwrap().remove(key);
     }
 
-    pub fn touch(&self, command: &[Vec<u8>], store: &Store) {
+    /// Whether reads have to be recorded for a policy that may need them.
+    pub fn tracks_access(&self) -> bool {
         let settings = self.settings();
-        if settings.maxmemory == 0 || settings.policy == Policy::NoEviction || command.len() < 2 {
+        settings.maxmemory != 0 && settings.policy != Policy::NoEviction
+    }
+
+    pub fn touch(&self, command: &[Vec<u8>], store: &Store) {
+        if !self.tracks_access() || command.len() < 2 {
             return;
         }
         let name = &command[0];
-        let keys: Vec<&Vec<u8>> = if let Some(destination) = crate::geo::store_key_index(command) {
+        let destination =
+            crate::geo::store_key_index(command).or_else(|| crate::sort::store_key_index(command));
+        let keys: Vec<&Vec<u8>> = if let Some(destination) = destination {
             vec![&command[1], &command[destination]]
         } else if name.eq_ignore_ascii_case(b"LCS") {
             command[1..command.len().min(3)].iter().collect()
@@ -572,25 +591,31 @@ impl Eviction {
             vec![&command[1]]
         };
         let entries = store.entries.lock().unwrap();
-        let mut accesses = self.accesses.lock().unwrap();
         let now = Instant::now();
         for key in keys {
             if entries
                 .get(key)
                 .is_some_and(|entry| entry.expires_at.is_none_or(|at| at.at > now))
             {
-                let tick = self.clock.fetch_add(1, Ordering::Relaxed) + 1;
-                let access = accesses.entry(key.clone()).or_insert(Access {
-                    last_access: tick,
-                    last_write: 0,
-                    frequency: 0,
-                    last_decay: now,
-                });
-                access.frequency = access.decayed_frequency(now).saturating_add(1);
-                access.last_decay = now;
-                access.last_access = tick;
+                self.record_access(key, now);
             }
         }
+    }
+
+    /// A read of a live key. `touch` finds the keys among the arguments; a
+    /// command that reads others records them itself.
+    pub fn record_access(&self, key: &[u8], now: Instant) {
+        let tick = self.clock.fetch_add(1, Ordering::Relaxed) + 1;
+        let mut accesses = self.accesses.lock().unwrap();
+        let access = accesses.entry(key.to_vec()).or_insert(Access {
+            last_access: tick,
+            last_write: 0,
+            frequency: 0,
+            last_decay: now,
+        });
+        access.frequency = access.decayed_frequency(now).saturating_add(1);
+        access.last_decay = now;
+        access.last_access = tick;
     }
 
     pub fn evict(&self, store: &Store) -> bool {
