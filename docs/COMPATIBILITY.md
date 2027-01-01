@@ -27,6 +27,7 @@ tests; it does not certify complete compatibility with Redis.
 | Authentication | `AUTH`, `ACL WHOAMI` | Startup-configured password for the default user, connection-local authentication and authenticated ReRu replication |
 | Configuration | `CONFIG GET`, `CONFIG SET`, [`CONFIG RESETSTAT`](https://redis.io/docs/latest/commands/config-resetstat/) | Runtime `maxmemory`, `maxmemory-policy`, `maxclients`, `latency-monitor-threshold`, `slowlog-log-slower-than`, and `slowlog-max-len`; GET also reports AOF enabled/fsync mode, configured RDB dir/dbfilename, actual bound address through `bind`, and actual bound port through `port` (including OS-assigned ephemeral ports); `bind` and `port` are read-only at runtime; RESETSTAT clears counters exposed by INFO and leaves the slowlog intact |
 | Observability | `INFO`, [`LATENCY LATEST`](https://redis.io/docs/latest/commands/latency-latest/), [`LATENCY HISTORY`](https://redis.io/docs/latest/commands/latency-history/), [`LATENCY RESET`](https://redis.io/docs/latest/commands/latency-reset/), [`LATENCY HISTOGRAM`](https://redis.io/docs/latest/commands/latency-histogram/), [`SLOWLOG GET`](https://redis.io/docs/latest/commands/slowlog-get/), [`SLOWLOG LEN`](https://redis.io/docs/latest/commands/slowlog-len/), [`SLOWLOG RESET`](https://redis.io/docs/latest/commands/slowlog-reset/) | Partial `memory`, `stats`, `clients`, `persistence`, `commandstats`, `latencystats`, and `keyspace` INFO sections, which accept multiple sections and the `all`, `everything`, and `default` aliases (`INFO keyspace` reports `db0` with `keys`, `expires`, `avg_ttl`, and `subexpiry`); only the `command` latency event is implemented, blocking commands are excluded so wait time is not counted, same-second spikes merge by maximum, up to 160 recent samples are retained, and `LATENCY` commands are not monitored. Commands queued in `MULTI` are not timed individually; `EXEC` is measured as one command. `LATENCY HISTOGRAM` does not use that monitor: it is always on and counts queued commands one by one. The slowlog records the newest commands first, keeps at most `slowlog-max-len` entries, treats a negative `slowlog-log-slower-than` as disabled, and truncates entries to 32 arguments and 128 bytes per argument; `SLOWLOG GET` defaults to 10 entries and accepts `-1` for all. Blocking commands are not added to the slowlog and queued commands are not logged individually |
+| Replication | [`REPLICAOF`](https://redis.io/docs/latest/commands/replicaof/) | Runtime promotion and retargeting between ReRu servers; see [Persistence and replication](#persistence-and-replication) |
 | Server time | `TIME` | Epoch seconds and microseconds as RESP2 bulk strings |
 | Persistence | `SAVE`, `BGSAVE`, `LASTSAVE`, `DUMP`, `RESTORE`, `BGREWRITEAOF` | Initial Redis RDB interoperability; supported values, key and hash field expiry, checksums, REPLACE/ABSTTL; manual single-file AOF compaction |
 | Command introspection | [`COMMAND`](https://redis.io/docs/latest/commands/command/), `COMMAND COUNT`, `COMMAND INFO` | Lists ReRu's implemented command metadata, counts entries, or looks up names |
@@ -54,7 +55,7 @@ entries, and `COMMAND COUNT` counts those entries. Redis documents
 [`XINFO HELP`](https://redis.io/docs/latest/commands/xinfo-help/) return RESP2
 arrays of simple strings with ReRu's supported stream syntax.
 
-ReRu lists **279 commands and subcommands**. Of these, **271 match (59.0%)** the
+ReRu lists **280 commands and subcommands**. Of these, **272 match (59.3%)** the
 459 entries in the pinned Redis 8.10.2 command JSON inventory. The other eight
 are vector commands absent from that inventory. This measures command names.
 Run
@@ -314,7 +315,8 @@ replication serialization are outside this time budget and can take longer.
 Busy commands can delay expiry. TTL changes replace the previous index entry;
 PERSIST, replacement, deletion and eviction remove it. Startup rebuilds the index.
 Deletion invalidates WATCH and follows the normal AOF/snapshot/replication path.
-Replicas receive primary deletions and do not run an independent expiry worker.
+Replicas receive primary deletions; their expiry worker idles and keeps no index.
+Promotion rebuilds the index from the current dataset, and demotion clears it.
 This differs from Redis's sampled active-expiry algorithm.
 
 `INFO memory` exposes `reru_retained_keys` (including expired entries not yet
@@ -672,7 +674,8 @@ Behavior references: [XREADGROUP](https://redis.io/docs/latest/commands/xreadgro
   command response. This is a simple single-file AOF subset; it does not
   implement Redis 7 multipart AOF manifests, automatic rewrite thresholds, configurable
   fsync policy, or arbitrary external AOF import. It cannot be combined with
-  `--snapshot` or `--replicaof` yet. Without manual compaction, files grow with writes.
+  `--snapshot`, `--replicaof` or a runtime `REPLICAOF host port` yet. Without
+  manual compaction, files grow with writes.
 - Optional `--replicaof HOST PORT` provides read-only ReRu replicas. Each
   connection starts with a full snapshot. Subsequent frames contain only keys
   changed by the command or transaction, with deletions represented by absent
@@ -689,6 +692,69 @@ Behavior references: [XREADGROUP](https://redis.io/docs/latest/commands/xreadgro
   acknowledgments, WAIT and failover are not implemented.
 - Persistence errors do not roll back the in-memory command. Disk failure
   recovery and configurable durability policy need further work.
+
+### Runtime role changes (`REPLICAOF`)
+
+[`REPLICAOF`](https://redis.io/docs/latest/commands/replicaof/) switches a
+running server between the primary and replica roles. The upstream must be a
+ReRu server; the replication protocol is ReRu's own. Arity, port and cluster
+errors, the same-target reply and the client effects below were compared with
+Redis 8.10.2. `tests/replicaof.rs` covers ReRu's behavior.
+
+| Request | Reply |
+| --- | --- |
+| `REPLICAOF NO ONE`, on a replica or a primary | `+OK` |
+| `REPLICAOF host port`, new target | `+OK` |
+| `REPLICAOF host port`, current target (host compared without case) | `+OK Already connected to specified master` |
+| Wrong argument count | `ERR wrong number of arguments for 'replicaof' command` |
+| Port not a plain integer from 0 to 65535 | `ERR Invalid master port` |
+| Host that is not UTF-8 | `ERR Invalid master host` |
+| Any form in Cluster mode | `ERR REPLICAOF not allowed in cluster mode.` |
+| `host port` with `--appendonly` | `ERR REPLICAOF is not supported with --appendonly` |
+
+A rejected or repeated request changes nothing: not the dataset, the link to
+the primary, downstream links or blocked clients. `REPLICAOF` is never
+replicated or appended to the AOF.
+
+- **Timing.** The role changes before the reply. `OK` does not mean the primary
+  was reached: DNS, connecting and syncing happen in the background, with a
+  200 ms retry delay.
+- **Promotion** stops following and keeps the dataset and TTLs. Frames still in
+  flight from the old primary, including a full sync, are never applied, also
+  after retargeting A to B and back to A. Active expiry resumes.
+- **Following** rejects writes at once. The old data stays readable until a
+  complete, valid full sync replaces it; a failed or truncated sync leaves it
+  alone. Local expiry deletion by the worker stops.
+- **Blocked writers** (`BLPOP`, `BRPOP`, `BLMOVE`, `BRPOPLPUSH`, `BLMPOP`,
+  `BZPOPMIN`, `BZPOPMAX`, `BZMPOP`, `XREADGROUP`) receive
+  `READONLY You can't write against a read only replica.` on demotion. A blocked
+  `XREAD` keeps waiting.
+- **Transactions.** A queued write makes `EXEC` abort with `EXECABORT` if the
+  server has become a replica. A write queued after a `REPLICAOF host port` in
+  the same transaction gets a `READONLY` error in the `EXEC` reply.
+- **WATCH.** A role change alone does not invalidate watches. Installing a full
+  sync invalidates all of them, including those on keys that disappeared.
+- **Downstream replicas.** ReRu has no chained replication. Demotion closes
+  every downstream link and `REPLSYNC` is refused while following. Downstream
+  replicas keep their data, retry, and take a fresh full sync after promotion.
+- **Authentication.** A server started with `--replicaof` and `--masterauth`
+  keeps that password and sends it to every later target, also after
+  `REPLICAOF NO ONE`. A server started without `--replicaof` cannot set one, so
+  it cannot follow a password-protected primary.
+- **Snapshot and RDB modes.** With `--snapshot`, a full sync is saved before it
+  replaces the dataset. In RDB mode, `SAVE` and `BGSAVE` write whatever the
+  server holds.
+
+Differences from Redis 8.10.2:
+
+- Redis sends blocked clients, `XREAD` included,
+  `UNBLOCKED force unblock from blocking operation, instance state changed (master -> replica?)`.
+- Redis runs writes queued after a `REPLICAOF` in the same transaction.
+- Redis supports chained replicas. It also disconnects them when the role
+  changes, but lets them resync while the server is still a replica.
+- Redis accepts AOF with replication, and any bytes as a host name.
+- `SLAVEOF`, `REPLICAOF` inside scripts and `INFO replication` are not
+  implemented.
 
 ### AOF compaction
 

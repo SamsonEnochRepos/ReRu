@@ -173,6 +173,7 @@ const COMMANDS: &[&str] = &[
     "reset",
     "rename",
     "renamenx",
+    "replicaof",
     "restore",
     "rpop",
     "rpoplpush",
@@ -383,6 +384,7 @@ fn metadata(name: &str) -> Metadata {
         "publish" => 3,
         "getbit" => 3,
         "llen" => 2,
+        "replicaof" => 3,
         _ => crate::arrays::arity(name.as_bytes())
             .unwrap_or_else(|| panic!("missing command arity metadata: {name}")),
     };
@@ -396,12 +398,14 @@ fn metadata(name: &str) -> Metadata {
         | "config|get" | "config|resetstat" | "config|set" | "discard" | "dbsize" | "echo"
         | "exec" | "flushall" | "flushdb" | "hello" | "info" | "keys" | "lastsave" | "multi"
         | "object" | "ping" | "pubsub" | "punsubscribe" | "psubscribe" | "publish" | "quit"
-        | "randomkey" | "reset" | "save" | "scan" | "select" | "subscribe" | "time" | "unwatch"
-        | "unsubscribe" | "xread" | "xreadgroup" | "latency" | "latency|history"
-        | "latency|latest" | "latency|reset" | "slowlog" | "slowlog|get" | "slowlog|len"
-        | "slowlog|reset" | "xgroup" | "xinfo" | "lmpop" | "blmpop" | "zmpop" | "bzmpop"
-        | "sintercard" | "sunioncard" | "sdiffcard" | "zintercard" | "zdiff" | "zinter"
-        | "zunion" | "memory" | "xgroup|help" | "xinfo|help" | "latency|histogram" => (0, 0, 0),
+        | "randomkey" | "replicaof" | "reset" | "save" | "scan" | "select" | "subscribe"
+        | "time" | "unwatch" | "unsubscribe" | "xread" | "xreadgroup" | "latency"
+        | "latency|history" | "latency|latest" | "latency|reset" | "slowlog" | "slowlog|get"
+        | "slowlog|len" | "slowlog|reset" | "xgroup" | "xinfo" | "lmpop" | "blmpop" | "zmpop"
+        | "bzmpop" | "sintercard" | "sunioncard" | "sdiffcard" | "zintercard" | "zdiff"
+        | "zinter" | "zunion" | "memory" | "xgroup|help" | "xinfo|help" | "latency|histogram" => {
+            (0, 0, 0)
+        }
         "copy" | "rename" | "renamenx" | "smove" | "lmove" | "lmovem" | "blmove" | "rpoplpush"
         | "brpoplpush" | "zrangestore" | "lcs" => (1, 2, 1),
         "geosearchstore" => (1, 2, 1),

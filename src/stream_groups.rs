@@ -646,6 +646,9 @@ pub fn blocking_read(
         if probe.killed() {
             return Ok(b"*-1\r\n".to_vec());
         }
+        if waiter.read_only() {
+            return Ok(crate::READONLY_ERROR.to_vec());
+        }
         if waiter.cancelled(deadline) {
             return Ok(crate::blocking_timeout_reply(Some(probe)));
         }
