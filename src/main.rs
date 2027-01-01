@@ -26,6 +26,7 @@ mod pubsub;
 mod rdb;
 mod replication;
 mod slowlog;
+mod sort;
 mod sorted_sets;
 mod stream_groups;
 mod streams;
@@ -292,6 +293,7 @@ fn is_mutating(command: &[Vec<u8>]) -> bool {
         || list_ops::is_mutating(command)
         || hyperloglog::is_mutating(command)
         || bitmaps::is_mutating(command)
+        || sort::is_mutating(command)
         || sorted_sets::is_mutating(command)
         || vector_sets::is_mutating(command)
         || collections::is_mutating(command)
@@ -345,6 +347,7 @@ fn record_write(store: &Store, command: &[Vec<u8>], response: &[u8]) {
         || list_ops::valid_arity(command).is_some()
         || hyperloglog::valid_arity(command).is_some()
         || bitmaps::valid_arity(command).is_some()
+        || sort::valid_arity(command).is_some()
         || sorted_sets::valid_arity(command).is_some()
         || vector_sets::valid_arity(command).is_some()
         || collections::valid_arity(command).is_some()
@@ -398,12 +401,19 @@ fn record_write(store: &Store, command: &[Vec<u8>], response: &[u8]) {
 // The caller holds command_gate. Bounded writes under noeviction and volatile
 // policies are staged so an OOM cannot leave partial data or invalidate WATCH.
 fn execute_checked(command: &[Vec<u8>], store: &Store, allow_blocking: bool) -> Vec<u8> {
+    run_checked(command, store, || {
+        execute_command(command, store, allow_blocking, None)
+    })
+}
+
+/// `execute_checked` for a caller that has its own way to run the command.
+fn run_checked(command: &[Vec<u8>], store: &Store, execute: impl FnOnce() -> Vec<u8>) -> Vec<u8> {
     let settings = store.eviction.settings();
     if !is_mutating(command)
         || settings.maxmemory == 0
         || command[0].eq_ignore_ascii_case(b"CONFIG")
     {
-        let response = execute_command(command, store, allow_blocking, None);
+        let response = execute();
         record_write(store, command, &response);
         return response;
     }
@@ -416,7 +426,7 @@ fn execute_checked(command: &[Vec<u8>], store: &Store, allow_blocking: bool) -> 
         return cache::set(command, store, settings.maxmemory);
     }
     if settings.policy.is_allkeys() && !importing {
-        let response = execute_command(command, store, allow_blocking, None);
+        let response = execute();
         record_write(store, command, &response);
         if !response.starts_with(b"-") {
             store.eviction.evict(store);
@@ -427,7 +437,7 @@ fn execute_checked(command: &[Vec<u8>], store: &Store, allow_blocking: bool) -> 
     let before = store.entries.lock().unwrap().clone();
     let before_bytes = eviction::dataset_bytes(&before);
     *store.staged_keys.lock().unwrap() = Some(HashSet::new());
-    let response = execute_command(command, store, allow_blocking, None);
+    let response = execute();
     record_write(store, command, &response);
     let after_bytes = eviction::dataset_bytes(&store.entries.lock().unwrap());
     let failed = response.starts_with(b"-");
@@ -1295,6 +1305,12 @@ fn execute_command(
         return command_table::execute(command);
     }
     if command[0].eq_ignore_ascii_case(b"LATENCY") {
+        if command
+            .get(1)
+            .is_some_and(|name| name.eq_ignore_ascii_case(b"HISTOGRAM"))
+        {
+            return store.command_stats.histogram(&command[2..]);
+        }
         return store.latency.execute(command);
     }
     if command[0].eq_ignore_ascii_case(b"SLOWLOG") {
@@ -1329,6 +1345,8 @@ fn execute_command(
     } else if let Some(response) = hyperloglog::execute(command, store) {
         response
     } else if let Some(response) = bitmaps::execute(command, store) {
+        response
+    } else if let Some(response) = sort::execute(command, store) {
         response
     } else if let Some(response) = sorted_sets::execute(command, store) {
         response
@@ -2043,7 +2061,7 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
             authenticated = !store.auth.required();
             store
                 .command_stats
-                .record(&command, b"+RESET\r\n", started.elapsed());
+                .record(&command, b"+RESET\r\n", Some(started.elapsed()));
             if reply_enabled || replies_were_off {
                 subscription.write(b"+RESET\r\n")?;
             }
@@ -2061,7 +2079,7 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
         if command[0].eq_ignore_ascii_case(b"QUIT") {
             store
                 .command_stats
-                .record(&command, b"+OK\r\n", started.elapsed());
+                .record(&command, b"+OK\r\n", Some(started.elapsed()));
             // QUIT has arity -1 in Redis: extra arguments are ignored.
             if reply_enabled {
                 subscription.write(b"+OK\r\n")?;
@@ -2080,7 +2098,9 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
                 subscription.change(&command)?;
             } else {
                 subscription.change(&command)?;
-                store.command_stats.record(&command, b"", started.elapsed());
+                store
+                    .command_stats
+                    .record(&command, b"", Some(started.elapsed()));
             }
             continue;
         }
@@ -2099,7 +2119,7 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
                 started = Instant::now();
                 store
                     .command_stats
-                    .record(&command, &reply, started.elapsed());
+                    .record(&command, &reply, Some(started.elapsed()));
                 if reply_enabled {
                     subscription.write(&reply)?;
                 }
@@ -2303,7 +2323,7 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
                             store.command_stats.record(
                                 &queued_command,
                                 &result,
-                                queued_started.elapsed(),
+                                Some(queued_started.elapsed()),
                             );
                             if session.reply_for(
                                 connection::Session::is_reply_action(&queued_command),
@@ -2380,6 +2400,11 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
             }
             response
         } else {
+            // Only SORT has work to do before its turn.
+            let prepared = sort::prepare(&command, &store);
+            let ahead = prepared
+                .as_ref()
+                .map_or(Duration::ZERO, |prepared| prepared.elapsed);
             let _gate = store.command_gate.lock().unwrap();
             if client.killed() {
                 break;
@@ -2392,11 +2417,13 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
                         cluster.route(&command, &store.entries.lock().unwrap(), allow_asking)
                     }) {
                         error
+                    } else if let Some(prepared) = prepared {
+                        prepared.finish(&command, &store)
                     } else {
                         execute_checked(&command, &store, true)
                     }
                 });
-            elapsed = Some(started.elapsed());
+            elapsed = Some(ahead + started.elapsed());
             if is_mutating(&command) || hyperloglog::may_update_cache(&command) {
                 if let Err(error) = save_and_publish(&store) {
                     response = misconf(&error);
@@ -2414,9 +2441,9 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
             // The wait inside a blocking command is not execution time, and the
             // two are not measured apart.
             let elapsed = if latency::is_blocking(&command) {
-                Duration::ZERO
+                None
             } else {
-                elapsed.unwrap_or_else(|| started.elapsed())
+                Some(elapsed.unwrap_or_else(|| started.elapsed()))
             };
             store.command_stats.record(&command, &response, elapsed);
         } else if response.starts_with(b"-") {
