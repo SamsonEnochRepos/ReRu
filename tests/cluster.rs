@@ -328,6 +328,14 @@ fn live_slot_migration_preserves_binary_keys_ttl_and_restart_topology() {
             source.call(&[b"VADD", b"{bar}:vector", b"VALUES", b"2", b"1", b"0", b"m"]),
             integer(1)
         );
+        assert_eq!(
+            source.call(&[b"VADD", b"{bar}:attr", b"VALUES", b"2", b"1", b"0", b"m"]),
+            integer(1)
+        );
+        assert_eq!(
+            source.call(&[b"VSETATTR", b"{bar}:attr", b"m", b"{\"n\":1}\0"]),
+            integer(1)
+        );
         assert!(matches!(
             source.call(&[b"XADD", b"{bar}:stream", b"*", b"f", b"v"]),
             Reply::Bulk(Some(_))
@@ -553,6 +561,7 @@ fn live_slot_migration_preserves_binary_keys_ttl_and_restart_topology() {
             b"{bar}:hash",
             b"{bar}:zset",
             b"{bar}:vector",
+            b"{bar}:attr",
             b"{bar}:stream",
         ] {
             assert_eq!(
@@ -634,6 +643,10 @@ fn live_slot_migration_preserves_binary_keys_ttl_and_restart_topology() {
             dest.call(&[b"TYPE", b"{bar}:vector"]),
             Reply::Simple(b"vectorset".to_vec())
         );
+        assert_eq!(
+            dest.call(&[b"VGETATTR", b"{bar}:attr", b"m"]),
+            Reply::Bulk(Some(b"{\"n\":1}\0".to_vec()))
+        );
         assert_eq!(dest.call(&[b"XLEN", b"{bar}:stream"]), integer(1));
     }
     {
@@ -656,6 +669,10 @@ fn live_slot_migration_preserves_binary_keys_ttl_and_restart_topology() {
         assert_eq!(
             dest.call(&[b"TYPE", b"{bar}:vector"]),
             Reply::Simple(b"vectorset".to_vec())
+        );
+        assert_eq!(
+            dest.call(&[b"VGETATTR", b"{bar}:attr", b"m"]),
+            Reply::Bulk(Some(b"{\"n\":1}\0".to_vec()))
         );
         assert_eq!(dest.call(&[b"XLEN", b"{bar}:stream"]), integer(1));
     }

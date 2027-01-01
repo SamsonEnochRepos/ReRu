@@ -98,6 +98,10 @@ Because ReRu is pre-1.0, minor versions may include breaking changes.
 
 - Added `CONFIG GET` support for reporting the actual bound address (`bind`)
   and port (`port`), including OS-assigned ephemeral ports.
+- Added `VSETATTR` and `VGETATTR` to store and read one attribute per vector-set
+  member. The text is kept as sent, without a JSON check, as in Redis. Attributes
+  are part of ReRu snapshots, AOF files, replication and Cluster migration.
+  Older builds cannot read a snapshot that contains one.
 
 ### Fixed
 

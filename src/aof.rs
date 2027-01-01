@@ -323,6 +323,9 @@ fn append_value(output: &mut Vec<u8>, key: &[u8], entry: &Entry) -> io::Result<(
                 } else {
                     command(output, &[b"VADD", key, b"FP32", &bytes, member]);
                 }
+                if !vector.attribute.is_empty() {
+                    command(output, &[b"VSETATTR", key, member, &vector.attribute]);
+                }
             }
         }
         Value::Stream(stream) => {
