@@ -109,7 +109,7 @@ authentication settings, and the pub/sub hub.
 | `persistence.rs` | ReRu snapshot format (save, load, frames) |
 | `aof.rs` | Append-only file: replay, append, background rewrite |
 | `rdb.rs` | Redis RDB subset: load, `SAVE`, `BGSAVE`, `DUMP`, `RESTORE` |
-| `replication.rs` | Replica frame encoding and replica connection bookkeeping |
+| `replication.rs` | Replica frame encoding, the runtime role, `REPLICAOF` and the follower |
 | `auth.rs` | Default-user password settings and password-file parsing |
 
 Each module owns its command handlers as `pub fn` functions that take the
@@ -208,6 +208,12 @@ same-size and shrinking `SET` updates skip that scan.
   variable and re-check.
 - Notify `changed` after any write that could unblock a waiter.
 - Blocking paths must return immediately inside `MULTI`/`EXEC`.
+- The primary/replica role changes only under `command_gate`. Its own lock is a
+  leaf: take nothing while holding it. A check of the role is authoritative only
+  under the gate, so write paths check again at the point of execution.
+- A follower applies a frame only if, under the gate, its generation is still
+  the current one. Role changes never join the old follower; it exits on its
+  next read, connect or retry.
 
 ## Testing structure
 

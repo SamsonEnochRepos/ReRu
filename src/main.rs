@@ -35,7 +35,7 @@ mod waiters;
 
 use dataset::Dataset;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, SyncSender};
@@ -107,7 +107,7 @@ struct SharedStore {
     auth: auth::Settings,
     rdb: rdb::Persistence,
     replicas: Mutex<Vec<SyncSender<Arc<[u8]>>>>,
-    read_only: bool,
+    role: replication::Role,
     watched_keys: Mutex<HashMap<Vec<u8>, WatchRegistration>>,
     pending_keys: Mutex<HashSet<Vec<u8>>>,
     staged_keys: Mutex<Option<HashSet<Vec<u8>>>>,
@@ -225,6 +225,26 @@ fn invalidate_watch(store: &Store, key: &[u8]) {
 }
 
 type Store = Arc<SharedStore>;
+
+impl SharedStore {
+    fn read_only(&self) -> bool {
+        self.role.is_replica()
+    }
+}
+
+const READONLY_ERROR: &[u8] = b"-READONLY You can't write against a read only replica.\r\n";
+
+/// Whether the current role refuses this client command. CONFIG SET changes
+/// this server's settings, not the dataset. The answer is only stable while the
+/// caller holds command_gate.
+fn write_denied(command: &[Vec<u8>], store: &Store) -> bool {
+    store.read_only()
+        && is_mutating(command)
+        && !(command[0].eq_ignore_ascii_case(b"CONFIG")
+            && command
+                .get(1)
+                .is_some_and(|name| name.eq_ignore_ascii_case(b"SET")))
+}
 
 fn connection_closed(probe: Option<&clients::DisconnectProbe>) -> bool {
     probe.is_some_and(clients::DisconnectProbe::disconnected)
@@ -473,7 +493,7 @@ fn save_and_publish(store: &Store) -> io::Result<()> {
     if changed_keys.is_empty() {
         return Ok(());
     }
-    if !store.read_only {
+    if !store.read_only() {
         store
             .expiry
             .update(&store.entries.lock().unwrap(), &changed_keys);
@@ -534,6 +554,10 @@ fn serve_replica(
         if client.killed() {
             return Ok(());
         }
+        // The role may have changed since the command was read.
+        if store.read_only() {
+            return stream.write_all(&protocol::error("unknown command"));
+        }
         let snapshot = persistence::encode(&store.entries.lock().unwrap())?;
         let bytes = replication::encode(&snapshot, None)?;
         client.mark_replica();
@@ -550,83 +574,6 @@ fn serve_replica(
         }
     }
     Ok(())
-}
-
-fn follow_primary(address: String, store: Store, password: Option<Vec<u8>>) {
-    loop {
-        let result = (|| -> io::Result<()> {
-            let mut stream = TcpStream::connect(&address)?;
-            stream.set_nodelay(true)?;
-            if let Some(password) = &password {
-                stream.set_read_timeout(Some(Duration::from_secs(3)))?;
-                stream.set_write_timeout(Some(Duration::from_secs(3)))?;
-                stream.write_all(&protocol::array(&[b"AUTH".to_vec(), password.clone()]))?;
-                let mut reply = [0; 5];
-                stream.read_exact(&mut reply)?;
-                if &reply != b"+OK\r\n" {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "primary authentication failed",
-                    ));
-                }
-                stream.set_read_timeout(None)?;
-                stream.set_write_timeout(None)?;
-            }
-            stream.write_all(b"*1\r\n$8\r\nREPLSYNC\r\n")?;
-            let mut synced = false;
-            loop {
-                let mut length = [0; 8];
-                stream.read_exact(&mut length)?;
-                let size = u64::from_be_bytes(length);
-                if size > replication::MAX_FRAME as u64 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "replica snapshot too large",
-                    ));
-                }
-                let mut bytes = vec![0; size as usize];
-                stream.read_exact(&mut bytes)?;
-                let update = replication::decode(&bytes)?;
-                let _gate = store.command_gate.lock().unwrap();
-                match update {
-                    replication::Update::Full { entries, snapshot } if !synced => {
-                        if let Some(path) = &store.snapshot_path {
-                            persistence::save(path, snapshot)?;
-                        }
-                        store.entries.lock().unwrap().replace(entries);
-                        for item in store.watched_keys.lock().unwrap().values_mut() {
-                            item.revision = item.revision.wrapping_add(1);
-                        }
-                        synced = true;
-                    }
-                    replication::Update::Delta {
-                        changed_keys,
-                        entries,
-                    } if synced => {
-                        store.entries.lock().unwrap().apply_delta(
-                            &changed_keys,
-                            entries,
-                            store.snapshot_path.as_deref(),
-                        )?;
-                        for key in &changed_keys {
-                            invalidate_watch(&store, key);
-                        }
-                    }
-                    _ => {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "unexpected ReRu replication frame",
-                        ));
-                    }
-                }
-                store.changed.notify_all();
-            }
-        })();
-        if let Err(error) = result {
-            eprintln!("replica link {address}: {error}");
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
 }
 
 fn remove_expired(store: &mut Dataset, key: &[u8]) {
@@ -1035,6 +982,9 @@ fn zpop_command(
         if client_killed(probe) {
             return b"*-1\r\n".to_vec();
         }
+        if gate.is_some() && waiter.read_only() {
+            return READONLY_ERROR.to_vec();
+        }
         if waiter.cancelled(options.deadline) {
             return blocking_timeout_reply(probe);
         }
@@ -1097,6 +1047,9 @@ fn blocking_move(
         let gate = allow_blocking.then(|| store.command_gate.lock().unwrap());
         if client_killed(probe) {
             return b"*-1\r\n".to_vec();
+        }
+        if gate.is_some() && waiter.read_only() {
+            return READONLY_ERROR.to_vec();
         }
         if waiter.cancelled(deadline) {
             return blocking_timeout_reply(probe);
@@ -1323,6 +1276,9 @@ fn execute_command(
     }
     if command[0].eq_ignore_ascii_case(b"BGREWRITEAOF") {
         return aof::bgrewrite(command, store);
+    }
+    if command[0].eq_ignore_ascii_case(b"REPLICAOF") {
+        return replication::replicaof(command, store);
     }
     store.eviction.touch(command, store);
     if command[0].eq_ignore_ascii_case(b"INFO") {
@@ -1612,6 +1568,9 @@ fn execute_command(
                         if client_killed(probe) {
                             break b"*-1\r\n".to_vec();
                         }
+                        if gate.is_some() && waiter.read_only() {
+                            break READONLY_ERROR.to_vec();
+                        }
                         if waiter.cancelled(deadline) {
                             break blocking_timeout_reply(probe);
                         }
@@ -1659,6 +1618,9 @@ fn execute_command(
                         (blocking && allow_blocking).then(|| store.command_gate.lock().unwrap());
                     if client_killed(probe) {
                         break b"*-1\r\n".to_vec();
+                    }
+                    if gate.is_some() && waiter.read_only() {
+                        break READONLY_ERROR.to_vec();
                     }
                     if waiter.cancelled(options.deadline) {
                         break blocking_timeout_reply(probe);
@@ -2067,7 +2029,7 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
             }
             continue;
         }
-        if command[0].eq_ignore_ascii_case(b"REPLSYNC") && !store.read_only {
+        if command[0].eq_ignore_ascii_case(b"REPLSYNC") && !store.read_only() {
             if command.len() != 1 {
                 stream.write_all(&protocol::error(
                     "wrong number of arguments for 'replsync' command",
@@ -2190,17 +2152,13 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
             }
         } else if let Some(error) = route_error {
             error
-        } else if store.read_only
-            && is_mutating(&command)
-            && !(command[0].eq_ignore_ascii_case(b"CONFIG")
-                && command
-                    .get(1)
-                    .is_some_and(|name| name.eq_ignore_ascii_case(b"SET")))
-        {
+        } else if write_denied(&command, &store) {
+            // An early answer. The role can still change before the command
+            // runs, so every execution path checks again under the gate.
             if transaction.is_some() {
                 transaction_error = true;
             }
-            b"-READONLY You can't write against a read only replica.\r\n".to_vec()
+            READONLY_ERROR.to_vec()
         } else if command[0].eq_ignore_ascii_case(b"WATCH") {
             if command.len() < 2 {
                 transaction_error |= transaction.is_some();
@@ -2273,6 +2231,8 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
                     watches.clear();
                     if let Some(error) = route_error {
                         error
+                    } else if queued.iter().any(|command| write_denied(command, &store)) {
+                        b"-EXECABORT Transaction discarded because of: READONLY You can't write against a read only replica.\r\n".to_vec()
                     } else if changed {
                         b"*-1\r\n".to_vec()
                     } else {
@@ -2320,6 +2280,9 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
                                 &mut authenticated,
                             ) {
                                 response
+                            } else if write_denied(&queued_command, &store) {
+                                // A queued REPLICAOF demoted the server.
+                                READONLY_ERROR.to_vec()
                             } else {
                                 execute_checked(&queued_command, &store, false)
                             };
@@ -2420,6 +2383,8 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
                         cluster.route(&command, &store.entries.lock().unwrap(), allow_asking)
                     }) {
                         error
+                    } else if write_denied(&command, &store) {
+                        READONLY_ERROR.to_vec()
                     } else if let Some(prepared) = prepared {
                         prepared.finish(&command, &store)
                     } else {
@@ -2574,7 +2539,10 @@ fn main() -> io::Result<()> {
                     .map_err(|_| {
                         io::Error::new(io::ErrorKind::InvalidInput, "invalid replica port")
                     })?;
-                replica_of = Some(format!("{value}:{upstream_port}"));
+                replica_of = Some(replication::Upstream {
+                    host: value.to_string(),
+                    port: upstream_port,
+                });
                 index += 1;
             }
             _ => return Err(io::Error::new(io::ErrorKind::InvalidInput, USAGE)),
@@ -2636,7 +2604,7 @@ fn main() -> io::Result<()> {
         aof_path,
         rdb: rdb::Persistence::new(rdb_path),
         replicas: Mutex::new(Vec::new()),
-        read_only: replica_of.is_some(),
+        role: replication::Role::new(masterauth.filter(|password| !password.is_empty())),
         watched_keys: Mutex::new(HashMap::new()),
         pending_keys: Mutex::new(HashSet::new()),
         staged_keys: Mutex::new(None),
@@ -2658,9 +2626,15 @@ fn main() -> io::Result<()> {
     if let Some(cluster) = &store.cluster {
         cluster.validate_keys(&store.entries.lock().unwrap())?;
     }
-    if !store.read_only {
+    if replica_of.is_none() {
         store.eviction.evict(&store);
         save_and_publish(&store)?;
+    }
+    // Take the replica role before the expiry worker starts, so that it never
+    // sees a replica as a primary.
+    if let Some(upstream) = replica_of {
+        let _gate = store.command_gate.lock().unwrap();
+        replication::set_upstream(&store, Some(upstream))?;
     }
     expiry::start(&store)?;
     let timeout_store = Arc::clone(&store);
@@ -2670,16 +2644,6 @@ fn main() -> io::Result<()> {
             std::thread::sleep(Duration::from_millis(100));
             timeout_store.client_registry.close_idle();
         })?;
-    if let Some(address) = replica_of {
-        let replica_store = Arc::clone(&store);
-        std::thread::spawn(move || {
-            follow_primary(
-                address,
-                replica_store,
-                masterauth.filter(|password| !password.is_empty()),
-            )
-        });
-    }
     eprintln!("ReRu listening on {}:{}", bound.ip(), bound.port());
     for stream in listener.incoming() {
         let mut stream = match stream {
@@ -2711,4 +2675,101 @@ fn main() -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod role_tests {
+    use super::*;
+    use replication::{Role, Update, Upstream};
+
+    fn store() -> Store {
+        Arc::new(SharedStore {
+            bound_address: "127.0.0.1:0".parse().unwrap(),
+            entries: Mutex::default(),
+            changed: Condvar::new(),
+            waiters: waiters::Queues::default(),
+            command_gate: Mutex::new(()),
+            snapshot_path: None,
+            aof_path: None,
+            rdb: rdb::Persistence::new(None),
+            replicas: Mutex::default(),
+            role: Role::new(None),
+            watched_keys: Mutex::default(),
+            pending_keys: Mutex::default(),
+            staged_keys: Mutex::default(),
+            eviction: eviction::Eviction::new(0, eviction::Policy::NoEviction),
+            expiry: expiry::Expiry::default(),
+            latency: latency::Monitor::default(),
+            slowlog: slowlog::SlowLog::default(),
+            command_stats: command_stats::CommandStats::default(),
+            clients: Arc::new(clients::Limits::new(1)),
+            client_registry: clients::Registry::default(),
+            aof_rewrite: aof::Rewrite::default(),
+            auth: auth::Settings::new(None),
+            pubsub: pubsub::Hub::default(),
+            cluster: None,
+        })
+    }
+
+    fn follow(store: &Store, port: u16) {
+        let _gate = store.command_gate.lock().unwrap();
+        // Nothing listens on these ports; only the role matters here.
+        let upstream = Upstream {
+            host: "127.0.0.1".to_owned(),
+            port,
+        };
+        replication::set_upstream(store, Some(upstream)).unwrap();
+    }
+
+    fn string(value: &[u8]) -> HashMap<Vec<u8>, Entry> {
+        let entry = Entry {
+            value: Value::String(value.to_vec()),
+            expires_at: None,
+        };
+        HashMap::from([(b"key".to_vec(), entry)])
+    }
+
+    fn value(store: &Store) -> Vec<u8> {
+        match &store
+            .entries
+            .lock()
+            .unwrap()
+            .get(b"key".as_slice())
+            .unwrap()
+            .value
+        {
+            Value::String(value) => value.clone(),
+            _ => panic!("expected a string"),
+        }
+    }
+
+    #[test]
+    fn decoded_frames_from_a_retired_link_are_not_applied_after_a_b_a() {
+        let store = store();
+        store.entries.lock().unwrap().replace(string(b"kept"));
+        follow(&store, 1);
+        // set_upstream bumps the generation once per change, starting at 0.
+        let first_link = 1;
+        follow(&store, 2);
+        follow(&store, 1);
+
+        let full = || Update::Full {
+            entries: string(b"stale"),
+            snapshot: &[],
+        };
+        let delta = Update::Delta {
+            changed_keys: HashSet::from([b"key".to_vec()]),
+            entries: string(b"stale"),
+        };
+        let mut synced = false;
+        assert!(!replication::apply(&store, first_link, full(), &mut synced).unwrap());
+        let mut synced = true;
+        assert!(!replication::apply(&store, first_link, delta, &mut synced).unwrap());
+        assert_eq!(value(&store), b"kept");
+
+        // The same frame from the current link to the same address applies.
+        let mut synced = false;
+        assert!(replication::apply(&store, 3, full(), &mut synced).unwrap());
+        assert_eq!(value(&store), b"stale");
+    }
 }

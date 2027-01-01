@@ -27,11 +27,13 @@ Because ReRu is pre-1.0, minor versions may include breaking changes.
 
 ### Added
 
+- Added `REPLICAOF NO ONE` and `REPLICAOF host port` to promote, demote and
+  retarget a running server. Demotion releases blocked writers with `READONLY`
+  and closes downstream replica links.
 - Added the runtime `timeout` setting to `CONFIG GET`/`CONFIG SET` (default
   `0`, disabled), closing idle clients and freeing their client-limit slots.
   Active commands, blocked clients, Pub/Sub subscribers, and replica links are
   exempt, and runtime changes apply to existing connections.
-
 - Added nonblocking `LMOVEM` for atomic batch moves between lists, with
   `COUNT`, `EXACTLY`, `OBO` and `BULK`. `BLMOVEM` is not implemented.
 - Added `SORT` and `SORT_RO` for lists, sets and sorted sets with `ASC`, `DESC`,

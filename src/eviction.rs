@@ -651,7 +651,7 @@ impl Eviction {
 
     pub fn evict_excluding(&self, store: &Store, protected: Option<&[u8]>) -> bool {
         let settings = self.settings();
-        if store.read_only || settings.maxmemory == 0 || settings.policy == Policy::NoEviction {
+        if store.read_only() || settings.maxmemory == 0 || settings.policy == Policy::NoEviction {
             return true;
         }
         let mut entries = store.entries.lock().unwrap();
