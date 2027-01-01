@@ -1421,3 +1421,33 @@ fn info_keyspace_row_shape_matches_redis_8_10() {
     redis.call(&[b"DEL", key]);
     ours.call(&[b"DEL", key]);
 }
+
+// Only requests that leave a primary a primary: the reference must stay clean
+// for the other tests that share it.
+#[test]
+fn replicaof_replies_on_a_primary_match_redis_8() {
+    let Ok(port) = std::env::var("RERU_REDIS_REFERENCE_PORT") else {
+        return;
+    };
+    let server = common::Server::start();
+    let mut ours = Client::new(&server);
+    let mut redis = Client::on_port(port.parse().unwrap());
+    for command in [
+        &[b"REPLICAOF".as_slice(), b"NO", b"ONE"][..],
+        &[b"replicaof", b"no", b"one"],
+        &[b"REPLICAOF"],
+        &[b"REPLICAOF", b"NO"],
+        &[b"REPLICAOF", b"a", b"1", b"b"],
+        &[b"REPLICAOF", b"127.0.0.1", b"abc"],
+        &[b"REPLICAOF", b"127.0.0.1", b"-1"],
+        &[b"REPLICAOF", b"127.0.0.1", b"65536"],
+        &[b"REPLICAOF", b"127.0.0.1", b"+1"],
+        &[b"REPLICAOF", b"127.0.0.1", b"01"],
+        &[b"REPLICAOF", b"NO", b"TWO"],
+        &[b"MULTI"],
+        &[b"REPLICAOF", b"NO", b"ONE"],
+        &[b"EXEC"],
+    ] {
+        compare(&mut ours, &mut redis, command);
+    }
+}

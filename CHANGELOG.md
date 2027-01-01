@@ -10,6 +10,8 @@ Because ReRu is pre-1.0, minor versions may include breaking changes.
 
 ### Changed
 
+- Nonblocking stream reads no longer probe the client socket; blocking XREAD
+  checks for disconnects outside the command gate and dataset lock.
 - `GEOHASH key` and `GEOPOS key` now return an empty array when no
   members are supplied, while retaining wrong-type and missing-argument errors.
 - Blocked list and sorted-set commands serve eligible clients in per-key FIFO
@@ -25,13 +27,15 @@ Because ReRu is pre-1.0, minor versions may include breaking changes.
 
 ### Added
 
+- Added `REPLICAOF NO ONE` and `REPLICAOF host port` to promote, demote and
+  retarget a running server. Demotion releases blocked writers with `READONLY`
+  and closes downstream replica links.
 - Added the `INFO server` section with the ReRu version, bound TCP port,
   process and platform details, server mode, and monotonic uptime.
 - Added the runtime `timeout` setting to `CONFIG GET`/`CONFIG SET` (default
   `0`, disabled), closing idle clients and freeing their client-limit slots.
   Active commands, blocked clients, Pub/Sub subscribers, and replica links are
   exempt, and runtime changes apply to existing connections.
-
 - Added nonblocking `LMOVEM` for atomic batch moves between lists, with
   `COUNT`, `EXACTLY`, `OBO` and `BULK`. `BLMOVEM` is not implemented.
 - Added `SORT` and `SORT_RO` for lists, sets and sorted sets with `ASC`, `DESC`,

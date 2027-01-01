@@ -227,6 +227,16 @@ impl Registry {
         killed
     }
 
+    /// Closes every downstream replica link.
+    pub fn kill_replicas(&self) {
+        for client in self.clients.lock().unwrap().values() {
+            if client.activity.lock().unwrap().replica {
+                client.killed.store(true, Ordering::Relaxed);
+                let _ = client.socket.shutdown(Shutdown::Both);
+            }
+        }
+    }
+
     /// Marks a waiting client for release. Returns false unless the client is
     /// currently blocked, so the caller can report an accurate count.
     pub fn unblock(&self, id: u64, mode: UnblockMode) -> bool {
