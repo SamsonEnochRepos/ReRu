@@ -406,11 +406,13 @@ their millisecond part.
 `COPY` supports same-database copy and `REPLACE`; `DB` selection is pending.
 Copying a key onto itself returns `ERR source and destination objects are the
 same`.
-`FLUSHDB` and `FLUSHALL` both clear ReRu's only database. `ASYNC` is accepted
-but deletion is currently synchronous; flush invalidates WATCH and is persisted
-through ReRu snapshots/AOF.
-`UNLINK` removes keys immediately but frees memory synchronously, unlike
-Redis's background reclamation. `DBSIZE` counts unexpired keys; the separate
+`FLUSHDB` and `FLUSHALL` both clear ReRu's only database. Flush invalidates
+WATCH and is persisted through ReRu snapshots/AOF. `UNLINK` and the `ASYNC` mode
+of flush remove keys immediately and free the values on a background thread.
+Strings, and any values removed while its queue is full, are freed by the client
+that removed them, after other clients can run again. `ASYNC` still visits every
+key name before it returns. `DEL`, and flush with `SYNC` or no option, free
+memory before they return. `DBSIZE` counts unexpired keys; the separate
 expiry worker reclaims idle keys. `TOUCH` updates the in-memory access order and frequency.
 `KEYS` and `SCAN` exclude expired keys. Keyspace `SCAN` uses an opaque decimal
 cursor over a shared index. `COUNT` limits the number of candidates examined
