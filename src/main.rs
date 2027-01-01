@@ -2270,8 +2270,7 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
                     watches.clear();
                     b"-EXECABORT Transaction discarded because of previous errors.\r\n".to_vec()
                 } else {
-                    let _reclaim = store.lazy_free.reclaim_after_gate();
-                    let _gate = store.command_gate.lock().unwrap();
+                    let _gate = store.lazy_free.lock_gate(&store.command_gate);
                     if client.killed() {
                         break;
                     }
@@ -2422,8 +2421,7 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
             let ahead = prepared
                 .as_ref()
                 .map_or(Duration::ZERO, |prepared| prepared.elapsed);
-            let _reclaim = store.lazy_free.reclaim_after_gate();
-            let _gate = store.command_gate.lock().unwrap();
+            let _gate = store.lazy_free.lock_gate(&store.command_gate);
             if client.killed() {
                 break;
             }

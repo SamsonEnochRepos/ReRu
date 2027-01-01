@@ -129,12 +129,6 @@ fn unlink_counts_removed_keys_and_hides_them_at_once() {
         client.read(),
         client::array(vec![bulk(b"field"), bulk(b"new")])
     );
-
-    // An expired key is not counted, whether or not the expiry worker got to it.
-    assert_eq!(client.call(&[b"PEXPIRE", b"large", b"1"]), integer(1));
-    std::thread::sleep(std::time::Duration::from_millis(5));
-    assert_eq!(client.call(&[b"UNLINK", b"large"]), integer(0));
-    assert_eq!(client.call(&[b"DBSIZE"]), integer(0));
 }
 
 #[test]
@@ -198,9 +192,9 @@ fn wait_for_reply(client: &mut Client, command: &[&[u8]], expected: &Reply) {
 #[test]
 fn unlink_and_async_flush_lower_memory_under_every_policy() {
     for policy in ["noeviction", "volatile-lru", "allkeys-lru"] {
-        for remove in [
-            [b"UNLINK".as_slice(), b"set"].as_slice(),
-            &[b"FLUSHDB", b"ASYNC"],
+        for (remove, reply) in [
+            ([b"UNLINK".as_slice(), b"set"], integer(1)),
+            ([b"FLUSHDB", b"ASYNC"], ok()),
         ] {
             let server = common::Server::start_with(&[
                 "--maxmemory",
@@ -214,7 +208,7 @@ fn unlink_and_async_flush_lower_memory_under_every_policy() {
             assert_eq!(client.call(&[b"SADD", b"set", b"a", b"b"]), integer(2));
             assert!(used_memory(&mut client) > empty);
             assert_eq!(watcher.call(&[b"WATCH", b"set"]), ok());
-            assert!(!matches!(client.call(remove), Reply::Error(_)));
+            assert_eq!(client.call(&remove), reply);
             assert_eq!(used_memory(&mut client), empty, "{policy} {remove:?}");
             assert_eq!(watcher.call(&[b"MULTI"]), ok());
             assert_eq!(watcher.call(&[b"PING"]), client::queued());

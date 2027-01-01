@@ -135,9 +135,9 @@ parsed command and the store, and return raw RESP bytes.
    `is_mutating` decides whether persistence runs, and `save_and_publish`
    writes the snapshot/AOF and forwards the change to replicas.
 7. Values removed by `UNLINK` or an `ASYNC` flush are parked in `lazy_free.rs`
-   while the locks are held. A guard created before the command gate hands them
-   to the `lazy-free` thread when the gate is released, or frees them on the
-   client thread if the queue is full or the thread is gone.
+   while the locks are held. The guard that holds the command gate collects them,
+   releases the gate, then hands them to the `lazy-free` thread. The client
+   thread frees them if the queue is full or the thread is gone.
 
 Cluster mode stores per-slot ownership and local migration state in a separate
 atomic `--cluster-state` file. A client connection carries one-command `ASKING`

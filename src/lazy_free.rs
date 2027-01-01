@@ -7,7 +7,7 @@
 use crate::{Dataset, Entry, Value};
 use std::io;
 use std::sync::mpsc::{self, SyncSender};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 
 // One batch holds what a single command or transaction removed. When this many
 // are waiting, the client that removes more frees its own batch.
@@ -67,26 +67,32 @@ impl LazyFree {
         self.detached.lock().unwrap().push(value);
     }
 
-    /// Hand over the parked values when the guard drops. Create it before
-    /// taking command_gate: locals drop in reverse order, so the gate is
-    /// released first, also when the command returns early.
-    pub fn reclaim_after_gate(&self) -> ReclaimGuard<'_> {
-        ReclaimGuard(self)
+    /// Take command_gate for a command that may park values. Dropping the guard
+    /// collects what this command parked, releases the gate, and only then
+    /// hands the values over.
+    pub fn lock_gate<'a>(&'a self, gate: &'a Mutex<()>) -> ReclaimGate<'a> {
+        ReclaimGate {
+            lazy_free: self,
+            gate: Some(gate.lock().unwrap()),
+        }
     }
 }
 
-pub(crate) struct ReclaimGuard<'a>(&'a LazyFree);
+pub(crate) struct ReclaimGate<'a> {
+    lazy_free: &'a LazyFree,
+    gate: Option<MutexGuard<'a, ()>>,
+}
 
-impl Drop for ReclaimGuard<'_> {
+impl Drop for ReclaimGate<'_> {
     fn drop(&mut self) {
         // A panic while parking a value must not turn into an abort here.
-        let Ok(mut detached) = self.0.detached.lock() else {
-            return;
+        let batch = match self.lazy_free.detached.lock() {
+            Ok(mut detached) => std::mem::take(&mut *detached),
+            Err(_) => Vec::new(),
         };
-        let batch = std::mem::take(&mut *detached);
-        drop(detached);
+        drop(self.gate.take());
         if !batch.iter().all(Detached::is_cheap) {
-            self.0.worker.free(batch);
+            self.lazy_free.worker.free(batch);
         }
     }
 }
@@ -124,7 +130,7 @@ mod tests {
     use super::*;
     use crate::{
         aof, auth, clients, command_stats, eviction, expiry, handle_client, latency, protocol,
-        pubsub, rdb, slowlog, waiters, SharedStore, Store,
+        pubsub, rdb, slowlog, waiters, Deadline, SharedStore, Store,
     };
     use std::collections::{HashMap, HashSet};
     use std::io::{Read, Write};
@@ -132,7 +138,7 @@ mod tests {
     use std::sync::mpsc::{Receiver, Sender};
     use std::sync::{Arc, Condvar};
     use std::thread::ThreadId;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     const LIMIT: Duration = Duration::from_secs(10);
 
@@ -325,5 +331,25 @@ mod tests {
         client.expect("PING", "+PONG\r\n");
         assert!(store.lazy_free.detached.lock().unwrap().is_empty());
         assert!(at_hook.try_recv().is_err());
+    }
+
+    // The expiry worker is not running here, so the expired set is still stored.
+    #[test]
+    fn an_expired_value_is_freed_but_not_counted() {
+        let (hook, at_hook, _release) = hold();
+        let store = store(0, LazyFree::with_hook(hook));
+        let mut client = Client::connect(&store);
+        client.expect("SADD big a b c", ":3\r\n");
+        let expired = Deadline {
+            at: Instant::now(),
+            unix_ms: 0,
+        };
+        let mut entries = store.entries.lock().unwrap();
+        entries.get_mut(b"big").unwrap().expires_at = Some(expired);
+        drop(entries);
+
+        client.expect("UNLINK big", ":0\r\n");
+        at_hook.recv_timeout(LIMIT).unwrap();
+        assert!(store.entries.lock().unwrap().is_empty());
     }
 }
