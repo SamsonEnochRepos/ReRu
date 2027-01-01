@@ -2008,7 +2008,7 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
         if command.is_empty() {
             continue;
         }
-        client.record_command(command_table::activity_name(&command));
+        let _command_activity = client.record_command(command_table::activity_name(&command));
         let replies_were_off = session.replies_off();
         let reply_enabled = session.begin_command();
         let is_reply_action = connection::Session::is_reply_action(&command);
@@ -2056,6 +2056,7 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
             asking = false;
             watches.clear();
             subscription.reset();
+            client.set_subscribed(false);
             session.reset(&client);
             authenticated = !store.auth.required();
             store
@@ -2101,6 +2102,7 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
                     .command_stats
                     .record(&command, b"", Some(started.elapsed()));
             }
+            client.set_subscribed(subscription.active());
             continue;
         }
         if subscription.active() {
@@ -2295,7 +2297,9 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
                             let result = if queued_command[0].eq_ignore_ascii_case(b"AUTH") {
                                 store.auth.authenticate(&queued_command, &mut authenticated)
                             } else if pubsub::is_subscription_command(&queued_command) {
-                                subscription.change_frame(&queued_command)?
+                                let reply = subscription.change_frame(&queued_command)?;
+                                client.set_subscribed(subscription.active());
+                                reply
                             } else if queued_command[0].eq_ignore_ascii_case(b"PING")
                                 && subscription.active()
                             {
@@ -2659,6 +2663,13 @@ fn main() -> io::Result<()> {
         save_and_publish(&store)?;
     }
     expiry::start(&store)?;
+    let timeout_store = Arc::clone(&store);
+    std::thread::Builder::new()
+        .name("client-timeouts".into())
+        .spawn(move || loop {
+            std::thread::sleep(Duration::from_millis(100));
+            timeout_store.client_registry.close_idle();
+        })?;
     if let Some(address) = replica_of {
         let replica_store = Arc::clone(&store);
         std::thread::spawn(move || {
