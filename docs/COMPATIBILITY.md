@@ -421,8 +421,9 @@ same`.
 `FLUSHDB` and `FLUSHALL` both clear ReRu's only database. Flush invalidates
 WATCH and is persisted through ReRu snapshots/AOF. `UNLINK` and the `ASYNC` mode
 of flush remove keys immediately and free the values on a background thread.
-The client frees the values itself, after other clients can run again, if its
-`UNLINK` removed only strings or the thread's queue is full. `ASYNC` still
+All values from one command or transaction are freed together. The client frees
+them itself, after other clients can run again, if they are all strings removed
+by `UNLINK` or if the thread's queue is full. `ASYNC` still
 visits every key name before it returns. `DEL`, and flush with `SYNC` or no
 option, free memory before they return. `DBSIZE` counts unexpired keys; the separate
 expiry worker reclaims idle keys. `TOUCH` updates the in-memory access order and frequency.
