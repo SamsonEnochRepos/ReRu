@@ -128,15 +128,11 @@ impl<T: Send + 'static> Worker<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        aof, auth, clients, command_stats, eviction, expiry, handle_client, latency, protocol,
-        pubsub, rdb, replication, slowlog, waiters, Deadline, SharedStore, Store,
-    };
-    use std::collections::{HashMap, HashSet};
+    use crate::{handle_client, protocol, test_store, Deadline, Store};
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::sync::mpsc::{Receiver, Sender};
-    use std::sync::{Arc, Condvar};
+    use std::sync::Arc;
     use std::thread::ThreadId;
     use std::time::{Duration, Instant};
 
@@ -220,36 +216,6 @@ mod tests {
         );
     }
 
-    fn store(maxmemory: usize, lazy_free: LazyFree) -> Store {
-        Arc::new(SharedStore {
-            bound_address: ([127, 0, 0, 1], 0).into(),
-            entries: Mutex::new(Dataset::default()),
-            changed: Condvar::new(),
-            waiters: waiters::Queues::default(),
-            command_gate: Mutex::new(()),
-            snapshot_path: None,
-            aof_path: None,
-            rdb: rdb::Persistence::new(None),
-            replicas: Mutex::new(Vec::new()),
-            role: replication::Role::new(None),
-            watched_keys: Mutex::new(HashMap::new()),
-            pending_keys: Mutex::new(HashSet::new()),
-            staged_keys: Mutex::new(None),
-            eviction: eviction::Eviction::new(maxmemory, eviction::Policy::NoEviction),
-            expiry: expiry::Expiry::default(),
-            latency: latency::Monitor::default(),
-            lazy_free,
-            slowlog: slowlog::SlowLog::default(),
-            command_stats: command_stats::CommandStats::default(),
-            clients: Arc::new(clients::Limits::new(8)),
-            client_registry: clients::Registry::default(),
-            aof_rewrite: aof::Rewrite::default(),
-            auth: auth::Settings::new(None),
-            pubsub: pubsub::Hub::default(),
-            cluster: None,
-        })
-    }
-
     struct Client(TcpStream);
 
     impl Client {
@@ -290,7 +256,7 @@ mod tests {
                 ),
             ] {
                 let (hook, at_hook, release) = hold();
-                let store = store(maxmemory, LazyFree::with_hook(hook));
+                let store = test_store(maxmemory, LazyFree::with_hook(hook));
                 let mut remover = Client::connect(&store);
                 let mut other = Client::connect(&store);
                 remover.expect("SADD big a b c", ":3\r\n");
@@ -314,7 +280,7 @@ mod tests {
     #[test]
     fn synchronous_deletes_and_strings_do_not_reach_the_worker() {
         let (hook, at_hook, _release) = hold();
-        let store = store(0, LazyFree::with_hook(hook));
+        let store = test_store(0, LazyFree::with_hook(hook));
         let mut client = Client::connect(&store);
         for (command, reply) in [
             ("DEL big", ":1\r\n"),
@@ -337,7 +303,7 @@ mod tests {
     #[test]
     fn an_expired_value_is_freed_but_not_counted() {
         let (hook, at_hook, _release) = hold();
-        let store = store(0, LazyFree::with_hook(hook));
+        let store = test_store(0, LazyFree::with_hook(hook));
         let mut client = Client::connect(&store);
         client.expect("SADD big a b c", ":3\r\n");
         let expired = Deadline {

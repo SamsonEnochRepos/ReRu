@@ -2694,40 +2694,46 @@ fn main() -> io::Result<()> {
     Ok(())
 }
 
+/// A store without persistence, for unit tests.
+#[cfg(test)]
+fn test_store(maxmemory: usize, lazy_free: lazy_free::LazyFree) -> Store {
+    Arc::new(SharedStore {
+        started_at: Instant::now(),
+        bound_address: "127.0.0.1:0".parse().unwrap(),
+        entries: Mutex::default(),
+        changed: Condvar::new(),
+        waiters: waiters::Queues::default(),
+        command_gate: Mutex::new(()),
+        snapshot_path: None,
+        aof_path: None,
+        rdb: rdb::Persistence::new(None),
+        replicas: Mutex::default(),
+        role: replication::Role::new(None),
+        watched_keys: Mutex::default(),
+        pending_keys: Mutex::default(),
+        staged_keys: Mutex::default(),
+        eviction: eviction::Eviction::new(maxmemory, eviction::Policy::NoEviction),
+        expiry: expiry::Expiry::default(),
+        latency: latency::Monitor::default(),
+        lazy_free,
+        slowlog: slowlog::SlowLog::default(),
+        command_stats: command_stats::CommandStats::default(),
+        clients: Arc::new(clients::Limits::new(8)),
+        client_registry: clients::Registry::default(),
+        aof_rewrite: aof::Rewrite::default(),
+        auth: auth::Settings::new(None),
+        pubsub: pubsub::Hub::default(),
+        cluster: None,
+    })
+}
+
 #[cfg(test)]
 mod role_tests {
     use super::*;
-    use replication::{Role, Update, Upstream};
+    use replication::{Update, Upstream};
 
     fn store() -> Store {
-        Arc::new(SharedStore {
-            started_at: Instant::now(),
-            bound_address: "127.0.0.1:0".parse().unwrap(),
-            entries: Mutex::default(),
-            changed: Condvar::new(),
-            waiters: waiters::Queues::default(),
-            command_gate: Mutex::new(()),
-            snapshot_path: None,
-            aof_path: None,
-            rdb: rdb::Persistence::new(None),
-            replicas: Mutex::default(),
-            role: Role::new(None),
-            watched_keys: Mutex::default(),
-            pending_keys: Mutex::default(),
-            staged_keys: Mutex::default(),
-            eviction: eviction::Eviction::new(0, eviction::Policy::NoEviction),
-            expiry: expiry::Expiry::default(),
-            latency: latency::Monitor::default(),
-            lazy_free: lazy_free::LazyFree::start(),
-            slowlog: slowlog::SlowLog::default(),
-            command_stats: command_stats::CommandStats::default(),
-            clients: Arc::new(clients::Limits::new(1)),
-            client_registry: clients::Registry::default(),
-            aof_rewrite: aof::Rewrite::default(),
-            auth: auth::Settings::new(None),
-            pubsub: pubsub::Hub::default(),
-            cluster: None,
-        })
+        test_store(0, lazy_free::LazyFree::start())
     }
 
     fn follow(store: &Store, port: u16) {
