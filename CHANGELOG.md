@@ -10,6 +10,8 @@ Because ReRu is pre-1.0, minor versions may include breaking changes.
 
 ### Changed
 
+- Nonblocking stream reads no longer probe the client socket; blocking XREAD
+  checks for disconnects outside the command gate and dataset lock.
 - `GEOHASH key` and `GEOPOS key` now return an empty array when no
   members are supplied, while retaining wrong-type and missing-argument errors.
 - Blocked list and sorted-set commands serve eligible clients in per-key FIFO

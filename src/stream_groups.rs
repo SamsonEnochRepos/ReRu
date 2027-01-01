@@ -639,7 +639,7 @@ pub fn blocking_read(
     let blocking = options.block.is_some() && options.ids.iter().all(Option::is_none);
     let mut waiter = crate::waiters::Waiter::new(store, Some(probe));
     loop {
-        if probe.disconnected() {
+        if options.block.is_some() && probe.disconnected() {
             return Ok(b"*-1\r\n".to_vec());
         }
         let gate = store.command_gate.lock().unwrap();
