@@ -98,6 +98,7 @@ impl Entry {
 }
 
 struct SharedStore {
+    started_at: Instant,
     entries: Mutex<Dataset>,
     changed: Condvar,
     waiters: waiters::Queues,
@@ -2453,6 +2454,7 @@ fn handle_client(mut stream: TcpStream, store: Store) -> io::Result<()> {
 }
 
 fn main() -> io::Result<()> {
+    let started_at = Instant::now();
     let args: Vec<String> = std::env::args().collect();
     const USAGE: &str = "usage: reru [--port PORT] [--bind ADDRESS] [--snapshot FILE] [--appendonly FILE] [--dir DIR] [--dbfilename FILE] [--replicaof HOST PORT] [--requirepass PASSWORD | --requirepass-file FILE] [--masterauth PASSWORD | --masterauth-file FILE] [--maxmemory SIZE] [--maxmemory-policy POLICY] [--maxclients COUNT] [--cluster-node ID@IP:PORT@START-END]... [--cluster-state FILE]";
     if args.len() == 2 && matches!(args[1].as_str(), "--version" | "-V") {
@@ -2608,6 +2610,7 @@ fn main() -> io::Result<()> {
         HashMap::new()
     };
     let store: Store = Arc::new(SharedStore {
+        started_at,
         bound_address: bound,
         entries: Mutex::new(entries.into()),
         changed: Condvar::new(),
@@ -2698,6 +2701,7 @@ mod role_tests {
 
     fn store() -> Store {
         Arc::new(SharedStore {
+            started_at: Instant::now(),
             bound_address: "127.0.0.1:0".parse().unwrap(),
             entries: Mutex::default(),
             changed: Condvar::new(),
