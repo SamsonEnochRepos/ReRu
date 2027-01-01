@@ -2714,6 +2714,7 @@ mod role_tests {
             eviction: eviction::Eviction::new(0, eviction::Policy::NoEviction),
             expiry: expiry::Expiry::default(),
             latency: latency::Monitor::default(),
+            lazy_free: lazy_free::LazyFree::start(),
             slowlog: slowlog::SlowLog::default(),
             command_stats: command_stats::CommandStats::default(),
             clients: Arc::new(clients::Limits::new(1)),

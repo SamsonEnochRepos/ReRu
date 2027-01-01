@@ -130,7 +130,7 @@ mod tests {
     use super::*;
     use crate::{
         aof, auth, clients, command_stats, eviction, expiry, handle_client, latency, protocol,
-        pubsub, rdb, slowlog, waiters, Deadline, SharedStore, Store,
+        pubsub, rdb, replication, slowlog, waiters, Deadline, SharedStore, Store,
     };
     use std::collections::{HashMap, HashSet};
     use std::io::{Read, Write};
@@ -231,7 +231,7 @@ mod tests {
             aof_path: None,
             rdb: rdb::Persistence::new(None),
             replicas: Mutex::new(Vec::new()),
-            read_only: false,
+            role: replication::Role::new(None),
             watched_keys: Mutex::new(HashMap::new()),
             pending_keys: Mutex::new(HashSet::new()),
             staged_keys: Mutex::new(None),
