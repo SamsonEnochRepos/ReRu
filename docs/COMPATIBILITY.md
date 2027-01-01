@@ -301,8 +301,10 @@ bounded writes under noeviction and volatile policies copy it for rollback.
 These paths need further performance work. `INFO memory` reports the logical
 estimate as `used_memory` and `reru_estimated_dataset_bytes`; `INFO stats`
 reports `evicted_keys`. Additional supported fields are described below.
-`CONFIG GET/SET` supports the two memory settings and `maxclients`; runtime changes are not
-saved to a config file.
+`CONFIG GET/SET` supports the two memory settings, `maxclients`, and
+`timeout`; runtime changes are not saved to a config file. `timeout` is an
+unsigned number of seconds, defaults to `0` (disabled), and applies to
+connections that are already open.
 
 ### Background expiry and connection limits
 
@@ -379,6 +381,11 @@ until capacity becomes available. `INFO clients` reports `connected_clients`
 and `maxclients`; `INFO stats` adds `total_connections_received` and
 `rejected_connections`. Thread creation failures are logged. These limits do not
 bound transaction queues, Pub/Sub buffers, aggregate request memory or RSS.
+When `timeout` is nonzero, a periodic idle-client check closes connections that
+have sent no command for the configured interval and releases their client
+slots. Active commands, blocked clients, Pub/Sub subscribers, and replica links
+are exempt. This follows Redis's
+[`timeout` client setting](https://redis.io/docs/latest/develop/reference/clients/).
 
 List counts are validated the way Redis validates them: an unusable count for
 `LPOP` or `RPOP`, and an unusable `RANK`, `COUNT` or `MAXLEN` for `LPOS`, return
@@ -936,7 +943,9 @@ Cache lifecycle tests check idle reclamation across multiple batches, reschedule
 and cancelled TTLs, OOM rollback, WATCH invalidation, restart index rebuilding,
 AOF/snapshot deletion and replica propagation. Client-limit tests check rejection,
 QUIT/disconnect/malformed-request cleanup, atomic configuration validation, and
-lowering/raising limits without dropping existing clients.
+lowering/raising limits without dropping existing clients, timeout configuration
+and validation, idle slot reclamation, active clients, and blocked/subscriber/
+replica exemptions.
 AOF rewrite tests cover log compaction, all supported types, binary values,
 expiry and stream ID preservation, writes/transactions/flush during rewriting,
 restart, exact appended-tail copying, failed replacement, command validation,
